@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Replaces the Windows watchdog.  healthcheck.sh check    (every minute)
 #                                 healthcheck.sh morning  (08:45 weekdays)
+#                                 healthcheck.sh status [minutes]  (run by hand; default 15 min of logs)
 # Restarts Kestrel after 3 failed health checks in a row and tells you on Telegram.
 PROJ=/opt/kestrel/systematic-trading
 STATE=/var/lib/kestrel-health
@@ -49,5 +50,29 @@ case "${1:-check}" in
     if [ -z "$h" ]; then tg "Daily check: Kestrel is not answering. It will be restarted automatically."
     elif echo "$h" | grep -q '"status": *"online"'; then tg "Daily check: Kestrel is running and connected to Kite."
     else tg "Daily check: Kestrel is running but not connected to Kite. Log in from the dashboard."; fi
+    ;;
+  status)
+    minutes=${2:-15}
+    problems=()
+    systemctl is-active --quiet kestrel.service || problems+=("Kestrel service is not running")
+    h=$(health)
+    if [ -z "$h" ]; then
+      problems+=("Health endpoint is not answering on port 8000")
+    elif ! echo "$h" | grep -q '"status": *"online"'; then
+      problems+=("Kestrel is running but not connected to Kite (log in from the dashboard)")
+    fi
+    logs=$(journalctl -u kestrel.service --since "$minutes min ago" --no-pager 2>/dev/null)
+    n409=$(echo "$logs" | grep -c "409: Conflict")
+    [ "$n409" -gt 0 ] && problems+=("Telegram 409 Conflict $n409 time(s): another copy of Kestrel is polling the bot")
+    nerr=$(echo "$logs" | grep -cE "Traceback|ERROR:")
+    [ "$nerr" -gt 0 ] && problems+=("$nerr error line(s) in the logs")
+    if [ "${#problems[@]}" -eq 0 ]; then
+      echo "OK: Kestrel is running, connected to Kite, and no errors in the last $minutes min."
+    else
+      echo "PROBLEMS found in the last $minutes min:"
+      printf '  - %s\n' "${problems[@]}"
+      echo "Full logs: sudo journalctl -u kestrel -n 100 --no-pager"
+      exit 1
+    fi
     ;;
 esac

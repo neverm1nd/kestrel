@@ -1,0 +1,190 @@
+{
+ "sources": {
+  "2026": "sahi.com/market-holidays (secondary; NSE/BSE closures only partly stated, verify against NSE/MCX circulars)",
+  "2027": "choiceindia.com tentative list (exchanges have not published the official 2027 calendar)"
+ },
+ "notes": [
+  "Nifty monthly F&O expiry moves from Tue 24 Nov 2026 to Mon 23 Nov 2026 because of Guru Nanak Jayanti.",
+  "MCX morning session is closed on several days where the evening session still opens at 5 pm.",
+  "MCX evening session runs to 11:55 pm from 2 Nov 2026 (per source).",
+  "Settlement-only holidays (trading open, settlement moves to next working day): 2026-02-19, 2026-03-19, 2026-04-01, 2026-08-26.",
+  "Muhurat trading ran on Sun 8 Nov 2026 (per source)."
+ ],
+ "holidays": [
+  {
+   "date": "2026-01-15",
+   "name": "Municipal Corporation Election (Maharashtra)",
+   "nse_bse": "Likely closed - verify",
+   "mcx": "Morning closed",
+   "status": "From source, verify"
+  },
+  {
+   "date": "2026-01-26",
+   "name": "Republic Day",
+   "nse_bse": "Likely closed - verify",
+   "mcx": "Closed all day",
+   "status": "From source, verify"
+  },
+  {
+   "date": "2026-03-03",
+   "name": "Holi",
+   "nse_bse": "Likely closed - verify",
+   "mcx": "Morning closed",
+   "status": "From source, verify"
+  },
+  {
+   "date": "2026-03-26",
+   "name": "Shri Ram Navami",
+   "nse_bse": "Likely closed - verify",
+   "mcx": "Morning closed",
+   "status": "From source, verify"
+  },
+  {
+   "date": "2026-03-31",
+   "name": "Shri Mahavir Jayanti",
+   "nse_bse": "Likely closed - verify",
+   "mcx": "Morning closed",
+   "status": "From source, verify"
+  },
+  {
+   "date": "2026-04-03",
+   "name": "Good Friday",
+   "nse_bse": "Likely closed - verify",
+   "mcx": "Closed all day",
+   "status": "From source, verify"
+  },
+  {
+   "date": "2026-04-14",
+   "name": "Dr. Ambedkar Jayanti",
+   "nse_bse": "Likely closed - verify",
+   "mcx": "Morning closed",
+   "status": "From source, verify"
+  },
+  {
+   "date": "2026-05-01",
+   "name": "Maharashtra Day",
+   "nse_bse": "Likely closed - verify",
+   "mcx": "Morning closed",
+   "status": "From source, verify"
+  },
+  {
+   "date": "2026-05-28",
+   "name": "Bakri Id",
+   "nse_bse": "Likely closed - verify",
+   "mcx": "Morning closed",
+   "status": "From source, verify"
+  },
+  {
+   "date": "2026-06-26",
+   "name": "Muharram",
+   "nse_bse": "Likely closed - verify",
+   "mcx": "Morning closed",
+   "status": "From source, verify"
+  },
+  {
+   "date": "2026-09-14",
+   "name": "Ganesh Chaturthi",
+   "nse_bse": "Likely closed - verify",
+   "mcx": "Morning closed",
+   "status": "From source, verify"
+  },
+  {
+   "date": "2026-10-02",
+   "name": "Mahatma Gandhi Jayanti",
+   "nse_bse": "Likely closed - verify",
+   "mcx": "Closed all day",
+   "status": "From source, verify"
+  },
+  {
+   "date": "2026-10-20",
+   "name": "Dussehra",
+   "nse_bse": "Likely closed - verify",
+   "mcx": "Morning closed",
+   "status": "From source, verify"
+  },
+  {
+   "date": "2026-11-10",
+   "name": "Diwali Balipratipada",
+   "nse_bse": "Closed (implied by expiry shift)",
+   "mcx": "Morning closed",
+   "status": "From source, verify"
+  },
+  {
+   "date": "2026-11-24",
+   "name": "Guru Nanak Jayanti",
+   "nse_bse": "Closed",
+   "mcx": "Morning closed, evening from 5 pm",
+   "status": "Stated by source"
+  },
+  {
+   "date": "2026-12-25",
+   "name": "Christmas",
+   "nse_bse": "Closed",
+   "mcx": "Closed all day",
+   "status": "Stated by source"
+  },
+  {
+   "date": "2027-01-26",
+   "name": "Republic Day",
+   "nse_bse": "Closed",
+   "mcx": "Not published yet",
+   "status": "Tentative"
+  },
+  {
+   "date": "2027-03-10",
+   "name": "Id-ul-Fitr",
+   "nse_bse": "Closed",
+   "mcx": "Not published yet",
+   "status": "Tentative"
+  },
+  {
+   "date": "2027-03-22",
+   "name": "Holi",
+   "nse_bse": "Closed",
+   "mcx": "Not published yet",
+   "status": "Tentative"
+  },
+  {
+   "date": "2027-03-26",
+   "name": "Good Friday",
+   "nse_bse": "Closed",
+   "mcx": "Not published yet",
+   "status": "Tentative"
+  },
+  {
+   "date": "2027-04-15",
+   "name": "Ram Navami",
+   "nse_bse": "Closed",
+   "mcx": "Not published yet",
+   "status": "Tentative"
+  },
+  {
+   "date": "2027-04-19",
+   "name": "Mahavir Jayanti",
+   "nse_bse": "Closed",
+   "mcx": "Not published yet",
+   "status": "Tentative"
+  },
+  {
+   "date": "2027-05-17",
+   "name": "Bakri Id",
+   "nse_bse": "Closed",
+   "mcx": "Not published yet",
+   "status": "Tentative"
+  },
+  {
+   "date": "2027-06-16",
+   "name": "Muharram",
+   "nse_bse": "Closed",
+   "mcx": "Not published yet",
+   "status": "Tentative"
+  },
+  {
+   "date": "2027-10-29",
+   "name": "Diwali (Laxmi Pujan)",
+   "nse_bse": "Closed (Muhurat session possible)",
+   "mcx": "Not published yet",
+   "status": "Tentative"
+  }
+ ]
+}

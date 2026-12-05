@@ -1,0 +1,247 @@
+# ═══════════════════════════════════════════════════════════════════
+#  SYSTEMATIC TRADING PLAN — Bhavin's Options Trading System
+#  "Trade what you see, not what you think."
+# ═══════════════════════════════════════════════════════════════════
+#
+#  This file IS your trading plan. Every trade must pass these rules.
+#  Change thresholds only after reviewing 50+ trade journal entries.
+# ═══════════════════════════════════════════════════════════════════
+
+# ── Identity & Account ───────────────────────────────────────────
+account:
+  broker: "zerodha"
+  segment: "NFO"               # NSE F&O
+  capital_allocated: 500000    # Total capital for options trading (INR)
+  # NEVER risk more than this. The rest stays in savings.
+
+# ── Instruments ──────────────────────────────────────────────────
+instruments:
+  primary:
+    - "NIFTY"
+    - "BANKNIFTY"
+    - "SENSEX"
+  secondary:                   # Stock options — only high-liquidity
+    - "RELIANCE"
+    - "TCS"
+    - "HDFCBANK"
+    - "INFY"
+    - "ICICIBANK"
+
+  # Rules for instrument selection:
+  # 1. Only trade instruments with bid-ask spread < 2% of premium
+  # 2. Only trade strikes with OI > 10 lakh (index) or > 5 lakh (stocks)
+  # 3. Never trade illiquid far-OTM options
+
+# ── Market Regime Detection ─────────────────────────────────────
+# The regime determines WHICH strategy you deploy.
+# NEVER sell options in high-vol regime without hedging.
+regimes:
+  low_volatility:
+    india_vix_range: [0, 13]
+    description: "Calm market — premium selling works well"
+    preferred_strategies: ["iron_condor", "short_strangle", "short_straddle"]
+    position_size_multiplier: 1.0
+
+  normal_volatility:
+    india_vix_range: [13, 18]
+    description: "Normal conditions — bread and butter zone"
+    preferred_strategies: ["short_strangle", "iron_condor", "credit_spread"]
+    position_size_multiplier: 0.8
+
+  high_volatility:
+    india_vix_range: [18, 25]
+    description: "Elevated fear — reduce size, widen strikes, add hedges"
+    preferred_strategies: ["iron_condor", "credit_spread", "ratio_spread"]
+    position_size_multiplier: 0.5
+
+  extreme_volatility:
+    india_vix_range: [25, 100]
+    description: "Crisis mode — NO naked selling. Only hedged or long vol."
+    preferred_strategies: ["long_straddle", "debit_spread", "calendar_spread"]
+    position_size_multiplier: 0.3
+
+# ── Strategy Playbook ───────────────────────────────────────────
+# Each strategy has precise entry/exit rules. No discretion allowed.
+strategies:
+  short_strangle:
+    description: "Sell OTM CE + OTM PE — profit from time decay"
+    when_to_use:
+      - "VIX in normal or low range"
+      - "No major event in next 3 days (RBI, US Fed, elections, earnings)"
+      - "Market in range (ADX < 25)"
+    entry_rules:
+      ce_strike_selection: "delta_0.15_to_0.20"   # ~1SD away
+      pe_strike_selection: "delta_0.15_to_0.20"
+      min_premium_collected: 100     # Combined premium per lot (INR)
+      entry_timing: "after_11am"     # Avoid morning volatility
+      days_to_expiry: [3, 7]         # Short-dated weekly
+    exit_rules:
+      profit_target_pct: 50          # Exit at 50% of max profit
+      stop_loss_pct: 100             # Exit if loss = premium collected
+      time_exit: "2_days_before_expiry"
+      adjustment_trigger_pct: 70     # Adjust if one leg hits 70% of SL
+    adjustment:
+      method: "roll_tested_side"     # Roll the losing side further OTM
+      max_adjustments: 1             # Only 1 adjustment, then close
+
+  iron_condor:
+    description: "Short strangle + hedging wings — defined risk"
+    when_to_use:
+      - "VIX in any range (defined risk makes it safer)"
+      - "Market in range-bound phase"
+      - "When margin is a concern"
+    entry_rules:
+      short_strike_delta: 0.20
+      wing_width: 100                # Points away from short strike (Nifty)
+      min_premium_ratio: 0.33        # Net credit > 33% of wing width
+      entry_timing: "after_11am"
+      days_to_expiry: [5, 10]
+    exit_rules:
+      profit_target_pct: 50
+      stop_loss_pct: 100             # Of net credit received
+      time_exit: "2_days_before_expiry"
+
+  credit_spread:
+    description: "Sell + buy same type — directional with defined risk"
+    when_to_use:
+      - "Have a directional bias (from short buildup / technical)"
+      - "VIX is elevated (buy wing is expensive but needed)"
+    entry_rules:
+      short_strike_delta: 0.25
+      spread_width: 100
+      min_credit_ratio: 0.30
+      days_to_expiry: [5, 15]
+    exit_rules:
+      profit_target_pct: 50
+      stop_loss_pct: 100
+      max_loss_per_lot: 5000         # INR hard stop per lot
+
+  calendar_spread:
+    description: "Sell near-term, buy longer-term — volatility play"
+    when_to_use:
+      - "VIX is high and expected to drop"
+      - "Near-term IV > far-term IV"
+    entry_rules:
+      strike: "atm"
+      front_expiry: "current_week"
+      back_expiry: "next_week_or_month"
+    exit_rules:
+      profit_target_pct: 30
+      stop_loss_pct: 50
+      exit_before_front_expiry: true
+
+# ── Risk Management — THE MOST IMPORTANT SECTION ────────────────
+risk:
+  # === Per-Trade Risk ===
+  max_risk_per_trade_pct: 2          # Max 2% of capital per trade
+  max_risk_per_trade_inr: 10000      # Hard INR cap per trade
+
+  # === Daily Limits ===
+  max_daily_loss_inr: 25000          # Stop trading for the day (set by Bhavin)
+  max_daily_loss_pct: 5              # 5% of capital
+  max_trades_per_day: 3              # Prevents overtrading
+
+  # === Weekly Limits ===
+  max_weekly_loss_inr: 30000         # Stop trading for the week
+  max_weekly_loss_pct: 6
+
+  # === Monthly Limits ===
+  max_monthly_loss_inr: 50000        # Stop trading for the month
+  max_monthly_loss_pct: 10           # Circuit breaker
+
+  # === Position Sizing ===
+  max_open_positions: 3              # Focus > diversification
+  max_lots_per_position: 2           # Nifty/BankNifty lots
+  max_capital_in_use_pct: 60         # Never deploy > 60% as margin
+
+  # === Correlation Guard ===
+  max_same_direction_positions: 2    # Don't stack 3 bearish trades
+
+  # === Drawdown Circuit Breakers ===
+  drawdown_pause_10pct: true         # Pause 3 days after 10% drawdown
+  drawdown_half_size_15pct: true     # Half position size after 15%
+  drawdown_stop_20pct: true          # Stop trading, review entire system
+
+# ── Entry Checklist (must ALL be true) ──────────────────────────
+entry_checklist:
+  - "Checked India VIX and determined regime"
+  - "Identified strategy from playbook (not gut feeling)"
+  - "Strike selection based on delta, not price"
+  - "Risk per trade < 2% of capital"
+  - "No major event in next 2 trading days"
+  - "Not already at max open positions"
+  - "Not already at daily/weekly/monthly loss limit"
+  - "Entry after 11:00 AM IST (no first-hour trades)"
+  - "Bid-ask spread is acceptable (< 2% of premium)"
+  - "Defined exit: profit target, stop loss, and time stop"
+
+# ── Exit Rules (non-negotiable) ─────────────────────────────────
+exit_rules:
+  # These override everything. No hoping, no averaging down.
+  hard_rules:
+    - "ALWAYS exit at stop loss. No exceptions. No moving SL further."
+    - "ALWAYS book profits at target. Greed kills."
+    - "ALWAYS exit 1 day before expiry if in profit."
+    - "NEVER average a losing position."
+    - "NEVER remove a hedge to 'recover' losses."
+
+# ── Trading Hours & Routine ─────────────────────────────────────
+routine:
+  pre_market:
+    time: "09:00 - 09:15"
+    tasks:
+      - "Check global cues (SGX Nifty, US futures, Asia markets)"
+      - "Check India VIX (determine regime)"
+      - "Check economic calendar (RBI, FOMC, GDP, CPI)"
+      - "Review open positions"
+      - "Run pre-market scanner"
+      - "Identify 1-2 potential setups (no more)"
+
+  active_trading:
+    time: "11:00 - 14:00"
+    tasks:
+      - "Execute planned trades only"
+      - "Monitor open positions"
+      - "No new trades after 14:30"
+
+  post_market:
+    time: "15:30 - 16:00"
+    tasks:
+      - "Log all trades in journal (every single one)"
+      - "Calculate daily P&L"
+      - "Review what went right/wrong"
+      - "Screenshot charts for review"
+
+  weekly_review:
+    day: "Saturday"
+    tasks:
+      - "Review all trades of the week"
+      - "Calculate win rate, avg win, avg loss, expectancy"
+      - "Identify pattern violations"
+      - "Adjust next week's plan if needed"
+
+  monthly_review:
+    tasks:
+      - "Full P&L statement"
+      - "Drawdown analysis"
+      - "Strategy performance breakdown"
+      - "Behavioral audit (did I follow rules?)"
+      - "Capital reallocation if needed"
+
+# ── Behavioral Rules (the hardest part) ─────────────────────────
+behavioral_rules:
+  - "No revenge trading after a loss"
+  - "No FOMO entries — if you missed it, you missed it"
+  - "No trading when emotionally disturbed, tired, or distracted"
+  - "No checking P&L every 5 minutes — set alerts instead"
+  - "No social media trading tips — your system only"
+  - "No increasing position size after a winning streak"
+  - "No trading on budget day, election day, or RBI day"
+  - "Take a 1-week break after hitting monthly loss limit"
+  - "Journal EVERY trade, including the reason and emotion"
+
+# ── Kite API Settings ───────────────────────────────────────────
+kite:
+  api_key: "${KITE_API_KEY}"
+  api_secret: "${KITE_API_SECRET}"
+  redirect_url: "http://127.0.0.1:8000/auth/callback"

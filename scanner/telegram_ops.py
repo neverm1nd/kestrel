@@ -1,0 +1,425 @@
+"""
+Telegram link for Kestrel. Sends updates and trade proposals with Approve /
+Reject buttons. Orders go out only after you tap Approve, and only for your
+chat ID. Commands: /health /status /positions /stop /help. Unlocking stays on the dashboard.
+"""
+from __future__ import annotations
+
+import json
+import logging
+from collections import deque
+import os
+import threading
+import time
+import urllib.request
+from datetime import datetime, timedelta
+
+from pathlib import Path
+
+from scanner.options_chain import now_ist, today_ist
+
+LOG_FILE = Path(__file__).resolve().parent.parent / "data" / "telegram_log.jsonl"
+_log_lock = threading.Lock()
+
+
+def _log(direction: str, kind: str, text: str, result: str = "") -> None:
+    """Record what went to and came from Telegram. The token is never written here."""
+    try:
+        LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        line = {"at": datetime.now().isoformat(timespec="seconds"), "dir": direction,
+                "kind": kind, "text": text[:600], "result": result[:200]}
+        with _log_lock, open(LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(json.dumps(line, ensure_ascii=False) + "\n")
+    except Exception as e:
+        logger.warning(f"Telegram log write failed: {e}")
+
+
+LOG_KEEP_DAYS = 30
+
+
+def prune_log(days: int = LOG_KEEP_DAYS) -> int:
+    """Remove Telegram log lines older than `days`. Returns how many were removed."""
+    if not LOG_FILE.exists():
+        return 0
+    cutoff = (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
+    with _log_lock:
+        lines = LOG_FILE.read_text(encoding="utf-8").splitlines()
+        keep = []
+        for ln in lines:
+            try:
+                at = json.loads(ln).get("at", "")
+            except Exception:
+                at = ""  # keep anything unreadable rather than lose it
+            if not at or at >= cutoff:
+                keep.append(ln)
+        if len(keep) != len(lines):
+            LOG_FILE.write_text("".join(ln + "\n" for ln in keep), encoding="utf-8")
+    return len(lines) - len(keep)
+
+
+def read_log(limit: int = 100) -> list[dict]:
+    if not LOG_FILE.exists():
+        return []
+    lines = LOG_FILE.read_text(encoding="utf-8").splitlines()[-limit:]
+    return [json.loads(l) for l in reversed(lines) if l.strip()]
+
+logger = logging.getLogger(__name__)
+API = "https://api.telegram.org/bot{token}/{method}"
+PROPOSAL_TTL_SEC = 300          # an approval older than this is refused
+ENGINE_EVERY_SEC = 300
+UNDERLYINGS = ["NIFTY", "BANKNIFTY"]
+
+
+class _Bot:
+    def __init__(self, token: str, chat_id: str) -> None:
+        self.token = token
+        self.chat_id = str(chat_id)
+        self.offset = 0
+
+    def call(self, method: str, payload: dict | None = None, timeout: int = 35) -> dict:
+        req = urllib.request.Request(API.format(token=self.token, method=method),
+                                     data=json.dumps(payload or {}).encode(),
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read())
+
+    def send(self, text: str, buttons: list | None = None) -> bool:
+        if _pending:
+            self._flush_pending()
+        ok = self._post(text, buttons)
+        if not ok and not buttons:  # approval prompts are not queued: a late one would mislead
+            _pending.append((datetime.now().strftime("%H:%M"), text))
+        return ok
+
+    def _flush_pending(self) -> None:
+        """Send messages that failed while the internet was down, oldest first, marked as late."""
+        while _pending:
+            stamp, text = _pending[0]
+            if not self._post(f"(Sent late, written at {stamp}) {text}"):
+                return
+            _pending.popleft()
+
+    def _post(self, text: str, buttons: list | None = None) -> bool:
+        payload = {"chat_id": self.chat_id, "text": text[:4000], "disable_web_page_preview": True}
+        if buttons:
+            payload["reply_markup"] = {"inline_keyboard": buttons}
+        try:
+            self.call("sendMessage", payload, timeout=10)
+            _log("out", "message", text, "sent")
+            return True
+        except Exception as e:
+            _log("out", "message", text, f"failed: {e}")
+            logger.warning(f"Telegram send failed: {e}")
+            return False
+
+
+_bot: _Bot | None = None
+_pending: deque = deque(maxlen=50)  # (time, text) of messages Telegram could not send
+_created: dict[str, float] = {}          # proposal_id -> time created
+_last_engine: dict[str, float] = {}      # underlying -> last proposal time
+_sent_today: set[str] = set()            # one-off alerts per day
+_ctx = {"kite": None, "order_mgr": None, "risk": None}
+
+
+def configured() -> bool:
+    return bool(os.getenv("TELEGRAM_BOT_TOKEN") and os.getenv("TELEGRAM_CHAT_ID"))
+
+
+def configure(kite_getter, order_mgr_getter, risk) -> None:
+    _ctx.update(kite=kite_getter, order_mgr=order_mgr_getter, risk=risk)
+
+
+def _kite():
+    return _ctx["kite"]() if _ctx["kite"] else None
+
+
+def _money(n) -> str:
+    return ("+" if (n or 0) > 0 else "") + f"₹{(n or 0):,.0f}"
+
+
+def _status_text() -> str:
+    risk = _ctx["risk"]
+    if risk is None:
+        return "Kestrel is starting."
+    daily = risk._get_daily_pnl()
+    limit = risk._risk["max_daily_loss_inr"]
+    lock = risk._lock_active()
+    return (f"Today: {_money(daily)} · daily loss limit ₹{limit:,.0f}\n"
+            f"Used: {abs(min(daily, 0)) / limit * 100:.0f}% of limit\n"
+            f"Entries: {'LOCKED for today (exits allowed)' if lock else 'open'}")
+
+
+def _positions_text() -> str:
+    kite = _kite()
+    if kite is None:
+        return "Not connected to Kite."
+    pos = (kite.positions() or {}).get("net", []) or []
+    open_pos = [p for p in pos if p.get("quantity")]
+    if not open_pos:
+        return "No open positions."
+    lines = [f"{p['tradingsymbol']} qty {p['quantity']} · P&L {_money(p.get('pnl'))}" for p in open_pos]
+    return "\n".join(lines)
+
+
+def _proposal_text(p: dict, reason: str) -> str:
+    legs = "\n".join(f"  {l['transaction_type']} {l['quantity']} {l['tradingsymbol']} @ {l['price']}"
+                     for l in p.get("legs", []))
+    max_loss = p.get("max_risk_inr", p.get("max_risk", 0)) or 0
+    warn = f"\n⚠ {p['error']}" if p.get("error") else ""
+    return (f"NEW PROPOSAL {p['proposal_id']} · {p['underlying']} {p.get('expiry', '')}\n"
+            f"{legs}\nMax loss ₹{max_loss:,.0f}\n{reason}{warn}\n"
+            f"Tap Approve within {PROPOSAL_TTL_SEC // 60} minutes or it expires.")
+
+
+TEST_TEXT = ("TEST PROPOSAL · no real order\n"
+             "SELL 1 lot NIFTY 23000 CE @ 100 (example)\n"
+             "BUY 1 lot NIFTY 23200 CE @ 40 (example)\n"
+             "Max loss ₹3,500 (example)\n"
+             "Tap any Approve option to test the flow. Nothing will be placed.")
+TEST_BUTTONS = [
+    [{"text": "Approve: long LIMIT, then short MARKET", "callback_data": "test:mixed"}],
+    [{"text": "Approve: both LIMIT", "callback_data": "test:limit"}],
+    [{"text": "Approve: both MARKET", "callback_data": "test:market"}],
+    [{"text": "Reject", "callback_data": "test:reject"}],
+]
+
+
+def _on_callback(action: str, arg: str) -> str:
+    if action == "test":
+        return "Test only. Nothing was placed. Real proposals arrive with the same buttons."
+    order_mgr = _ctx["order_mgr"]() if callable(_ctx["order_mgr"]) else _ctx["order_mgr"]
+    if action == "exitpos":
+        from scanner import expiry_monitor
+        return expiry_monitor.execute_exit(_kite(), order_mgr, arg)
+    if action == "flatten":
+        from scanner import portfolio_watch
+        return portfolio_watch.flatten_now(_kite(), order_mgr)
+    if action == "cancelflat":
+        from scanner import portfolio_watch
+        return portfolio_watch.cancel_auto_flatten()
+    if action == "keep":
+        from scanner import expiry_monitor
+        return expiry_monitor.keep_open(arg)
+    if action == "reject":
+        if order_mgr:
+            order_mgr.reject_proposal(arg, "Rejected via Telegram")
+        return f"Rejected {arg}. No orders placed."
+    if action == "approve":
+        pid, _, style = arg.partition(":")
+        if order_mgr is None:
+            return "Order manager not ready. Log in to Kite first."
+        created = _created.get(pid)
+        if created is None or time.time() - created > PROPOSAL_TTL_SEC:
+            return f"{pid} has expired. Nothing was placed."
+        prop = order_mgr.get_proposal(pid)
+        if prop is None:
+            return f"{pid} not found. Nothing was placed."
+        if style == "market":
+            for leg in prop.legs:
+                leg.order_type = "MARKET"
+        elif style in ("mixed", "limit"):
+            for leg in prop.legs:
+                if leg.transaction_type == "SELL":
+                    leg.order_type = "MARKET" if style == "mixed" else "LIMIT"
+        res = order_mgr.execute_proposal(pid, emotion="calm")
+        placed = len(res.get("placed") or [])
+        if res.get("status") == "placed":
+            return f"Placed {pid}: {placed} order(s) sent to Kite. Check the Trade tab and Kite for fills."
+        if res.get("status") == "partial":
+            return (f"PARTLY placed {pid}: {res.get('error', '')}. {placed} order(s) reached Kite. "
+                    "Check your positions in Kite now.")
+        return f"NOT placed {pid}: {res.get('error') or 'unknown reason'}. Kite accepted no orders, so nothing is open."
+    return "Unknown action."
+
+
+def _on_command(text: str) -> str | None:
+    if text in ("/start", "/help"):
+        return ("Commands: /health (is Kestrel connected to Kite), /status (today's P&L and limit), /positions, "
+                "/stop (lock new entries for today), /test (sample proposal, no order), /help. Unlock on the dashboard.")
+    if text == "/health":
+        from scanner import connection_watch as cw
+        try:
+            extra = "\n" + _status_text()
+        except Exception:
+            extra = ""
+        return cw.health_text() + extra
+    if text == "/status":
+        return _status_text()
+    if text == "/positions":
+        return _positions_text()
+    if text == "/stop":
+        risk = _ctx["risk"]
+        if risk is None:
+            return "Not ready."
+        risk.manual_stop()
+        return "Entries locked for today. Exits are still allowed."
+    return None
+
+
+def _poll(bot: _Bot) -> None:
+    while True:
+        try:
+            res = bot.call("getUpdates", {"offset": bot.offset, "timeout": 25}, timeout=35)
+            for up in res.get("result", []):
+                bot.offset = up["update_id"] + 1
+                if "callback_query" in up:
+                    cq = up["callback_query"]
+                    if str(cq["message"]["chat"]["id"]) != bot.chat_id:
+                        continue  # only your chat can act
+                    action, _, arg = (cq.get("data") or "").partition(":")
+                    _log("in", "button", cq.get("data") or "")
+                    reply = _on_callback(action, arg)
+                    _log("out", "button_result", reply)
+                    bot.call("answerCallbackQuery", {"callback_query_id": cq["id"], "text": reply[:180]}, timeout=10)
+                    bot.send(reply)
+                elif "message" in up:
+                    msg = up["message"]
+                    if str(msg["chat"]["id"]) != bot.chat_id:
+                        continue
+                    text = (msg.get("text") or "").strip().lower()
+                    _log("in", "message", msg.get("text") or "")
+                    if text == "/test":
+                        bot.send(TEST_TEXT, TEST_BUTTONS)
+                        continue
+                    reply = _on_command(text)
+                    if reply:
+                        bot.send(reply)
+        except Exception as e:
+            logger.warning(f"Telegram poll error: {e}")
+            time.sleep(5)
+
+
+def _engine_check(bot: _Bot) -> None:
+    from scanner import trade_engine as te
+    from scanner.pro_tools import _nearest_expiry
+    kite, order_mgr, risk = _kite(), (_ctx["order_mgr"]() if callable(_ctx["order_mgr"]) else _ctx["order_mgr"]), _ctx["risk"]
+    if kite is None or order_mgr is None or risk is None:
+        return
+    for name in UNDERLYINGS:
+        if time.time() - _last_engine.get(name, 0) < 1800:
+            continue
+        expiry = _nearest_expiry(kite, name)
+        if not expiry:
+            continue
+        days = (expiry - today_ist()).days
+        now_min = now_ist().hour * 60 + now_ist().minute
+        if days == 0:
+            if now_min >= te.EXPIRY_CUTOFF_MINUTES:
+                continue  # no expiry-day entries after 14:30 IST
+            res = te.suggest(kite, order_mgr, risk, name, expiry, create=True, expiry_mode=True)
+        else:
+            res = te.suggest(kite, order_mgr, risk, name, expiry, create=True)
+        _last_engine[name] = time.time()
+        prop = res.get("proposal")
+        if not prop:
+            continue
+        pid = prop["proposal_id"]
+        if prop.get("status") != "pending":
+            bot.send(f"Proposal {pid} for {prop.get('underlying')} was blocked and cannot be approved: "
+                     f"{(prop.get('error') or prop.get('status'))}")
+            continue
+        _created[pid] = time.time()
+        if res.get("expiry_mode"):
+            buttons = [
+                [{"text": "Approve: long LIMIT, then short MARKET", "callback_data": f"approve:{pid}:mixed"}],
+                [{"text": "Approve: both LIMIT", "callback_data": f"approve:{pid}:limit"}],
+                [{"text": "Approve: both MARKET", "callback_data": f"approve:{pid}:market"}],
+                [{"text": "Reject", "callback_data": f"reject:{pid}"}],
+            ]
+        else:
+            buttons = [[{"text": "Approve (limit)", "callback_data": f"approve:{pid}:limit"},
+                         {"text": "Reject", "callback_data": f"reject:{pid}"}]]
+        bot.send(_proposal_text(prop, res.get("reason", "")), buttons)
+
+
+def _market_hours(now: datetime) -> bool:
+    if now.weekday() >= 5:
+        return False
+    m = now.hour * 60 + now.minute
+    return 9 * 60 + 20 <= m <= 14 * 60 + 30
+
+
+def _watch(bot: _Bot) -> None:
+    last_hour = None
+    while True:
+        time.sleep(60)
+        try:
+            from scanner import expiry_monitor
+            om = _ctx["order_mgr"]() if callable(_ctx["order_mgr"]) else _ctx["order_mgr"]
+            expiry_monitor.tick(_kite(), om, bot.send)
+        except Exception as e:
+            logger.warning(f"Expiry monitor: {e}")
+        try:
+            from scanner import portfolio_watch
+            rk = _ctx["risk"]
+            limit = rk._risk["max_daily_loss_inr"] if rk is not None else 0
+            om = _ctx["order_mgr"]() if callable(_ctx["order_mgr"]) else _ctx["order_mgr"]
+            portfolio_watch.tick(_kite(), bot.send, limit, om)
+        except Exception as e:
+            logger.warning(f"Portfolio watch: {e}")
+        try:
+            now = now_ist()
+            day = today_ist().isoformat()
+            risk = _ctx["risk"]
+            if risk is None or _kite() is None:
+                continue
+            # daily loss alerts, once per threshold per day
+            daily = risk._get_daily_pnl()
+            limit = risk._risk["max_daily_loss_inr"]
+            used = abs(min(daily, 0)) / limit
+            for pct in (50, 80):
+                key = f"{day}-loss{pct}"
+                if used * 100 >= pct and key not in _sent_today:
+                    _sent_today.add(key)
+                    bot.send(f"Loss alert: {used * 100:.0f}% of the daily limit used ({_money(daily)} of ₹{limit:,.0f}).")
+            if risk._lock_active() and f"{day}-lock" not in _sent_today:
+                _sent_today.add(f"{day}-lock")
+                bot.send("Daily loss lock engaged. New entries blocked for today. Exits still allowed.")
+            if _market_hours(now):
+                if last_hour != now.hour:
+                    last_hour = now.hour
+                    bot.send("Hourly update\n" + _status_text())
+                _engine_check(bot)
+            if now.hour == 9 and now.minute < 5 and f"{day}-brief" not in _sent_today and now.weekday() < 5:
+                _sent_today.add(f"{day}-brief")
+                bot.send("Morning brief\n" + _status_text() + "\nUse the Pro Tools tab for the expiry read.")
+        except Exception as e:
+            logger.warning(f"Telegram watcher error: {e}")
+
+
+ONLINE_STAMP = Path(__file__).resolve().parents[1] / "data" / "telegram_online.json"
+ONLINE_GAP_SEC = 12 * 3600
+
+
+def _should_announce_online() -> bool:
+    """Announce at most once every 12 hours. Code reloads restart the server and used to repeat it."""
+    try:
+        last = json.loads(ONLINE_STAMP.read_text())["sent_at"]
+        if time.time() - float(last) < ONLINE_GAP_SEC:
+            return False
+    except Exception:
+        pass
+    try:
+        ONLINE_STAMP.parent.mkdir(parents=True, exist_ok=True)
+        ONLINE_STAMP.write_text(json.dumps({"sent_at": time.time()}))
+    except Exception as e:
+        logger.warning(f"Could not save online stamp: {e}")
+    return True
+
+
+def send_alert(text: str) -> bool:
+    """Send a plain message to your chat if the bot is running. Used by other watchers."""
+    return bool(_bot and _bot.send(text))
+
+
+def start() -> None:
+    global _bot
+    if not configured():
+        logger.info("Telegram not configured (TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID missing)")
+        return
+    _bot = _Bot(os.environ["TELEGRAM_BOT_TOKEN"], os.environ["TELEGRAM_CHAT_ID"])
+    threading.Thread(target=_poll, args=(_bot,), daemon=True).start()
+    threading.Thread(target=_watch, args=(_bot,), daemon=True).start()
+    if _should_announce_online():
+        _bot.send("Kestrel is online. Send /help for commands.")
+    logger.info("Telegram link started")

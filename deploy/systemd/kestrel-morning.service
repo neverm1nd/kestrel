@@ -1,0 +1,6 @@
+[Unit]
+Description=Kestrel morning Telegram check
+
+[Service]
+Type=oneshot
+ExecStart=/opt/kestrel/systematic-trading/deploy/healthcheck.sh morning

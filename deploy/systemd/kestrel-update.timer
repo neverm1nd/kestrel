@@ -1,0 +1,9 @@
+[Unit]
+Description=Kestrel evening data update, weekdays 19:45 IST
+
+[Timer]
+OnCalendar=Mon..Fri 19:45
+Persistent=true
+
+[Install]
+WantedBy=timers.target

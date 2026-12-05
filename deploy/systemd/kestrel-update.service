@@ -1,0 +1,10 @@
+[Unit]
+Description=Kestrel evening data update
+
+[Service]
+Type=oneshot
+User=kestrel
+WorkingDirectory=/opt/kestrel/systematic-trading
+ExecStart=/opt/kestrel/venv/bin/python scripts/daily_update.py
+TimeoutStartSec=3h
+Nice=10

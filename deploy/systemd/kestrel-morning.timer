@@ -1,0 +1,9 @@
+[Unit]
+Description=Kestrel morning check, weekdays 08:45 IST
+
+[Timer]
+OnCalendar=Mon..Fri 08:45
+Persistent=false
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,321 @@
+{
+ "note": "Yahoo Finance symbols. Only the 'yahoo' column is read by Kestrel. 'tradingview' is the matching TradingView contract for your reference. Symbols marked verify were not confirmed against a live Yahoo response. Any symbol Yahoo doesn't return appears under 'No data from source' on the tab.",
+ "futures": [
+  {
+   "symbol": "ES=F",
+   "name": "S&P 500 E-mini (ES)",
+   "country": "US",
+   "region": "Americas",
+   "tradingview": "ES1!",
+   "status": "verify"
+  },
+  {
+   "symbol": "NQ=F",
+   "name": "Nasdaq 100 E-mini (NQ)",
+   "country": "US",
+   "region": "Americas",
+   "tradingview": "NQ1!",
+   "status": "verify"
+  },
+  {
+   "symbol": "YM=F",
+   "name": "Dow Jones E-mini (YM)",
+   "country": "US",
+   "region": "Americas",
+   "tradingview": "MYM1! / DJIA1!",
+   "status": "verify"
+  },
+  {
+   "symbol": "RTY=F",
+   "name": "Russell 2000 E-mini (RTY)",
+   "country": "US",
+   "region": "Americas",
+   "tradingview": "RTY1!",
+   "status": "verify"
+  },
+  {
+   "symbol": "Z=F",
+   "name": "FTSE 100 Futures",
+   "country": "GB",
+   "region": "Europe",
+   "tradingview": "FTUK1!",
+   "status": "verify"
+  },
+  {
+   "symbol": "FDAX=F",
+   "name": "DAX Futures",
+   "country": "DE",
+   "region": "Europe",
+   "tradingview": "FDAX1!",
+   "status": "verify"
+  },
+  {
+   "symbol": "FESX=F",
+   "name": "Euro Stoxx 50 Futures",
+   "country": "EU",
+   "region": "Europe",
+   "tradingview": "FESX1!",
+   "status": "verify"
+  },
+  {
+   "symbol": "FCE=F",
+   "name": "CAC 40 Futures",
+   "country": "FR",
+   "region": "Europe",
+   "tradingview": "FCE1!",
+   "status": "verify"
+  },
+  {
+   "symbol": "FSMI=F",
+   "name": "SMI Futures",
+   "country": "CH",
+   "region": "Europe",
+   "tradingview": "FSMI1!",
+   "status": "verify"
+  },
+  {
+   "symbol": "NKD=F",
+   "name": "Nikkei 225 Futures (USD, CME)",
+   "country": "JP",
+   "region": "Asia-Pacific",
+   "tradingview": "NKD1!",
+   "status": "verify"
+  },
+  {
+   "symbol": "NIY=F",
+   "name": "Nikkei 225 Futures (JPY, CME)",
+   "country": "JP",
+   "region": "Asia-Pacific",
+   "tradingview": "NIY1!",
+   "status": "verify"
+  },
+  {
+   "symbol": "HSI=F",
+   "name": "Hang Seng Futures",
+   "country": "HK",
+   "region": "Asia-Pacific",
+   "tradingview": "HSI1!",
+   "status": "verify"
+  },
+  {
+   "symbol": "MHI=F",
+   "name": "Mini Hang Seng Futures",
+   "country": "HK",
+   "region": "Asia-Pacific",
+   "tradingview": "MHI1!",
+   "status": "verify"
+  },
+  {
+   "symbol": "IF=F",
+   "name": "CSI 300 Futures",
+   "country": "CN",
+   "region": "Asia-Pacific",
+   "tradingview": "IF1!",
+   "status": "verify"
+  },
+  {
+   "symbol": "K2I=F",
+   "name": "KOSPI 200 Futures",
+   "country": "KR",
+   "region": "Asia-Pacific",
+   "tradingview": "K2I1!",
+   "status": "verify"
+  },
+  {
+   "symbol": "AP=F",
+   "name": "ASX SPI 200 Futures",
+   "country": "AU",
+   "region": "Asia-Pacific",
+   "tradingview": "AP1!",
+   "status": "verify"
+  },
+  {
+   "symbol": "TW=F",
+   "name": "Taiwan Index Futures (TAIEX)",
+   "country": "TW",
+   "region": "Asia-Pacific",
+   "tradingview": "MXF1!",
+   "status": "verify"
+  },
+  {
+   "symbol": "ST=F",
+   "name": "Straits Times Index Futures",
+   "country": "SG",
+   "region": "Asia-Pacific",
+   "tradingview": "ST1!",
+   "status": "verify"
+  }
+ ],
+ "commodities": [
+  {
+   "symbol": "GC=F",
+   "name": "Gold (COMEX)",
+   "country": "US",
+   "region": "Commodities",
+   "tradingview": "GC1!",
+   "status": "verify"
+  },
+  {
+   "symbol": "SI=F",
+   "name": "Silver (COMEX)",
+   "country": "US",
+   "region": "Commodities",
+   "tradingview": "SI1!",
+   "status": "verify"
+  },
+  {
+   "symbol": "CL=F",
+   "name": "Crude Oil WTI",
+   "country": "US",
+   "region": "Commodities",
+   "tradingview": "CL1!",
+   "status": "verify"
+  },
+  {
+   "symbol": "BZ=F",
+   "name": "Brent Crude",
+   "country": "UK",
+   "region": "Commodities",
+   "tradingview": "BRN1!",
+   "status": "verify"
+  },
+  {
+   "symbol": "USDINR=X",
+   "name": "USD / INR",
+   "country": "IN",
+   "region": "FX",
+   "tradingview": "FX_IDC:USDINR",
+   "status": "verify"
+  }
+ ],
+ "etf_proxies": [
+  {
+   "symbol": "VGK",
+   "name": "Europe (VGK)",
+   "country": "EU",
+   "region": "Europe",
+   "tradingview": "US-listed ETF",
+   "status": "verify"
+  },
+  {
+   "symbol": "FEZ",
+   "name": "Euro Stoxx 50 (FEZ)",
+   "country": "EU",
+   "region": "Europe",
+   "tradingview": "US-listed ETF",
+   "status": "verify"
+  },
+  {
+   "symbol": "EWU",
+   "name": "UK (EWU)",
+   "country": "GB",
+   "region": "Europe",
+   "tradingview": "US-listed ETF",
+   "status": "verify"
+  },
+  {
+   "symbol": "EWG",
+   "name": "Germany (EWG)",
+   "country": "DE",
+   "region": "Europe",
+   "tradingview": "US-listed ETF",
+   "status": "verify"
+  },
+  {
+   "symbol": "EWQ",
+   "name": "France (EWQ)",
+   "country": "FR",
+   "region": "Europe",
+   "tradingview": "US-listed ETF",
+   "status": "from your list"
+  },
+  {
+   "symbol": "EWL",
+   "name": "Switzerland (EWL)",
+   "country": "CH",
+   "region": "Europe",
+   "tradingview": "US-listed ETF",
+   "status": "from your list"
+  },
+  {
+   "symbol": "INDY",
+   "name": "India Nifty 50 (INDY)",
+   "country": "IN",
+   "region": "Asia-Pacific",
+   "tradingview": "US-listed ETF",
+   "status": "from your list"
+  },
+  {
+   "symbol": "INDA",
+   "name": "India (INDA)",
+   "country": "IN",
+   "region": "Asia-Pacific",
+   "tradingview": "US-listed ETF",
+   "status": "verify"
+  },
+  {
+   "symbol": "EWJ",
+   "name": "Japan (EWJ)",
+   "country": "JP",
+   "region": "Asia-Pacific",
+   "tradingview": "US-listed ETF",
+   "status": "verify"
+  },
+  {
+   "symbol": "FXI",
+   "name": "China Large-Cap (FXI)",
+   "country": "CN",
+   "region": "Asia-Pacific",
+   "tradingview": "US-listed ETF",
+   "status": "verify"
+  },
+  {
+   "symbol": "MCHI",
+   "name": "MSCI China (MCHI)",
+   "country": "CN",
+   "region": "Asia-Pacific",
+   "tradingview": "US-listed ETF",
+   "status": "verify"
+  },
+  {
+   "symbol": "EWH",
+   "name": "Hong Kong (EWH)",
+   "country": "HK",
+   "region": "Asia-Pacific",
+   "tradingview": "US-listed ETF",
+   "status": "verify"
+  },
+  {
+   "symbol": "EWY",
+   "name": "Korea (EWY)",
+   "country": "KR",
+   "region": "Asia-Pacific",
+   "tradingview": "US-listed ETF",
+   "status": "verify"
+  },
+  {
+   "symbol": "EWT",
+   "name": "Taiwan (EWT)",
+   "country": "TW",
+   "region": "Asia-Pacific",
+   "tradingview": "US-listed ETF",
+   "status": "verify"
+  },
+  {
+   "symbol": "EWA",
+   "name": "Australia (EWA)",
+   "country": "AU",
+   "region": "Asia-Pacific",
+   "tradingview": "US-listed ETF",
+   "status": "from your list"
+  },
+  {
+   "symbol": "EWS",
+   "name": "Singapore (EWS)",
+   "country": "SG",
+   "region": "Asia-Pacific",
+   "tradingview": "US-listed ETF",
+   "status": "verify"
+  }
+ ]
+}

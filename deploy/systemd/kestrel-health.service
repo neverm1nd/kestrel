@@ -1,0 +1,6 @@
+[Unit]
+Description=Kestrel health check
+
+[Service]
+Type=oneshot
+ExecStart=/opt/kestrel/systematic-trading/deploy/healthcheck.sh check

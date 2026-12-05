@@ -1,0 +1,1676 @@
+"""
+Systematic Trading System — FastAPI Backend
+
+API endpoints for:
+- Kite authentication & live market data
+- Pre-market report (manual or live)
+- Risk state monitoring
+- Entry checklist validation
+- Trade proposals with approval workflow
+- Order execution on Kite
+- Position monitoring with auto-exit
+- Trade journal CRUD
+- Performance analytics
+- Strategy engine
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+from contextlib import asynccontextmanager
+from datetime import datetime
+from pathlib import Path
+
+from dotenv import load_dotenv
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from html import escape as html_escape
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+load_dotenv()
+
+from core.risk_manager import RiskManager
+from core.trade_journal import TradeJournal
+from scanner.pre_market import PreMarketScanner
+from scanner.regime_detector import RegimeDetector
+from scanner.oi_scanner import OIScanner
+from strategies.strategy_engine import StrategyEngine
+
+from logging.handlers import TimedRotatingFileHandler  # noqa: E402
+from pathlib import Path as _Path  # noqa: E402
+
+_LOG_DIR = _Path(__file__).resolve().parent / "data"
+_LOG_DIR.mkdir(exist_ok=True)
+_file_log = TimedRotatingFileHandler(_LOG_DIR / "kestrel.log", when="midnight",
+                                     backupCount=30, encoding="utf-8")  # one file per day, 30 kept
+_file_log.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+logging.basicConfig(level=logging.INFO, handlers=[logging.StreamHandler(), _file_log])
+
+from scanner.telegram_ops import prune_log as _prune_telegram_log  # noqa: E402
+_prune_telegram_log(30)
+logger = logging.getLogger(__name__)
+
+
+# ── Kite integration (optional — works without it) ──────────────
+
+kite_auth = None
+market_data = None
+order_mgr = None
+position_monitor = None
+oi_scanner = None
+_kite_available = False
+
+try:
+    from kite.auth import KiteAuth
+    from kite.market_data import MarketDataService
+    from kite.order_manager import OrderManager
+    from kite.position_monitor import PositionMonitor, MonitoredPosition
+    _kite_available = True
+    logger.info("Kite Connect modules loaded")
+except ImportError as e:
+    logger.warning(f"Kite Connect not available: {e}. Running in offline mode.")
+
+
+# ── App Setup ────────────────────────────────────────────────────
+
+def _restore_saved_session() -> bool:
+    """Bring the Kite services up from today's saved token, without a login. True when ready."""
+    global kite_auth, market_data, order_mgr, position_monitor, oi_scanner
+    if not _kite_available:
+        return False
+    if market_data is not None:
+        return True
+    try:
+        auth = KiteAuth()
+    except FileNotFoundError:
+        return False
+    if not auth._access_token:      # no token saved for today: a fresh login is needed
+        return False
+    kite_auth = auth
+    kite = auth._kite
+    market_data = MarketDataService(kite)
+    order_mgr = OrderManager(kite, risk_mgr, journal)
+    position_monitor = PositionMonitor(kite, order_mgr, journal, risk_mgr)
+    oi_scanner = OIScanner(kite)
+    logger.info("Kite session restored from today's saved token")
+    return True
+
+
+def _resync_after_outage() -> None:
+    """When the Kite link returns: re-read the order status of every proposal, so nothing acts on stale state."""
+    if order_mgr is None:
+        return
+    for pid in list(getattr(order_mgr, "_proposals", {}).keys()):
+        try:
+            order_mgr.sync_order_status(pid)
+        except Exception as e:
+            logger.warning(f"Resync failed for {pid}: {e}")
+    logger.info("Order status re-synced after the Kite connection returned")
+
+
+async def _auto_connect_loop() -> None:
+    """Restore the Kite session on startup and after any network drop, retrying every 30 seconds."""
+    while True:
+        try:
+            if market_data is None:
+                await asyncio.to_thread(_restore_saved_session)
+        except Exception as e:
+            logger.warning(f"Auto-connect: {e}")
+        await asyncio.sleep(30)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    logger.info("Systematic Trading System starting...")
+    logger.info(f"Kite integration: {'available' if _kite_available else 'offline mode'}")
+    # Catch up on anything missed while the server was down, then keep auto-fetching in the evening
+    startup_task = asyncio.create_task(_fii_startup_sync())
+    loop_task = asyncio.create_task(_fii_autofetch_loop())
+    connect_task = asyncio.create_task(_auto_connect_loop())
+    try:
+        from scanner import telegram_ops as tg
+        tg.configure(lambda: kite_auth.get_kite() if kite_auth and kite_auth.is_authenticated else None,
+                     lambda: order_mgr, risk_mgr)
+        tg.start()
+    except Exception as e:
+        logger.warning(f"Telegram link not started: {e}")
+    try:
+        from scanner import connection_watch as cw
+        cw.start(lambda: kite_auth.get_kite() if kite_auth and kite_auth._access_token else None,
+                 tg.send_alert, on_restore=_resync_after_outage)
+    except Exception as e:
+        logger.warning(f"Kite connection watch not started: {e}")
+    yield
+    loop_task.cancel()
+    connect_task.cancel()
+    startup_task.cancel()
+    # Stop background tasks on shutdown
+    if position_monitor and position_monitor.is_running:
+        position_monitor.stop()
+    if oi_scanner and oi_scanner.is_running:
+        oi_scanner.stop_hourly()
+    logger.info("Shutting down.")
+
+
+app = FastAPI(title="Kestrel Terminal", lifespan=lifespan)
+
+
+from scanner import connection_watch as cw  # noqa: E402
+
+
+@app.exception_handler(StarletteHTTPException)
+async def _http_error(request: Request, exc: StarletteHTTPException):
+    """Turn network failures inside HTTPException details into a clear message."""
+    status, kind, msg = cw.describe_error(Exception(str(exc.detail)))
+    if kind == "other":
+        status, msg = exc.status_code, str(exc.detail)
+    return JSONResponse({"detail": msg, "kind": kind}, status_code=status, headers=exc.headers)
+
+
+@app.exception_handler(Exception)
+async def _unhandled_error(request: Request, exc: Exception):
+    """Every unexpected error returns JSON with a readable message, never a bare 500 page."""
+    status, kind, msg = cw.describe_error(exc)
+    if kind == "other":
+        logger.error("Unhandled error on %s: %s", request.url.path, exc, exc_info=exc)
+    return JSONResponse({"detail": msg, "kind": kind}, status_code=status)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Core singletons (always available)
+risk_mgr = RiskManager()
+journal = TradeJournal()
+engine = StrategyEngine()
+scanner = PreMarketScanner()
+detector = RegimeDetector()
+
+
+# ── Pydantic Models ──────────────────────────────────────────────
+
+class MarketData(BaseModel):
+    india_vix: float
+    nifty_spot: float
+    banknifty_spot: float
+    nifty_change_pct: float = 0.0
+    sgx_nifty: float = 0.0
+    us_futures_change_pct: float = 0.0
+    asia_sentiment: str = "neutral"
+    events_today: list[str] = []
+    events_this_week: list[str] = []
+    adx: float = 0.0
+    rsi: float = 50.0
+    pcr_oi: float = 1.0
+    max_pain: float = 0.0
+
+
+class TradeInput(BaseModel):
+    underlying: str
+    strategy: str
+    direction: str = "neutral"
+    regime_at_entry: str = ""
+    vix_at_entry: float = 0.0
+    spot_at_entry: float = 0.0
+    setup_reason: str = ""
+    max_risk_inr: float = 0.0
+    planned_stop_loss: float = 0.0
+    planned_target: float = 0.0
+    premium_collected: float = 0.0
+    premium_paid: float = 0.0
+    margin_used: float = 0.0
+    emotion_at_entry: str = "calm"
+    legs: list[dict] = []
+    notes: str = ""
+
+
+class TradeUpdate(BaseModel):
+    pnl_gross: float | None = None
+    pnl_net: float | None = None
+    exit_reason: str | None = None
+    emotion_at_exit: str | None = None
+    followed_plan: bool | None = None
+    plan_violation: str | None = None
+    lesson_learned: str | None = None
+    execution_score: int | None = None
+    status: str | None = None
+    notes: str | None = None
+
+
+class ChecklistInput(BaseModel):
+    regime: str
+    strategy: str
+    vix: float
+    risk_inr: float
+    upcoming_events: list[str] = []
+    bid_ask_spread_pct: float = 0.0
+
+
+class TradeValidation(BaseModel):
+    strategy: str
+    risk_inr: float
+    lots: int
+    margin_required: float = 0
+    direction: str = "neutral"
+
+
+class ProposalInput(BaseModel):
+    underlying: str = "NIFTY"
+    strategy: str = "short_strangle"
+    direction: str = "neutral"
+    expiry: str | None = None
+    num_lots: int = 1
+    setup_reason: str = ""
+    legs: list[dict] = []
+
+
+class ApprovalInput(BaseModel):
+    emotion: str = "calm"
+
+
+# ══════════════════════════════════════════════════════════════════
+# KITE CONNECT — Authentication & Live Data
+# ══════════════════════════════════════════════════════════════════
+
+@app.get("/api/kite/status")
+async def kite_status():
+    """Check Kite Connect authentication status."""
+    if not _kite_available:
+        return {"available": False, "reason": "kiteconnect package not installed"}
+    if not kite_auth:
+        return {"available": True, "authenticated": False, "reason": "Not initialized — call /api/kite/login first"}
+    return {"available": True, **kite_auth.get_status()}
+
+
+@app.get("/api/kite/login")
+async def kite_login():
+    """
+    Step 1: Get the Kite login URL.
+    Open this URL in your browser, log in, and copy the request_token
+    from the redirect URL.
+    """
+    global kite_auth, market_data, order_mgr, position_monitor, oi_scanner
+    if not _kite_available:
+        raise HTTPException(400, "kiteconnect package not installed. Run: pip install kiteconnect")
+
+    try:
+        kite_auth = KiteAuth()
+    except FileNotFoundError as e:
+        raise HTTPException(400, str(e))
+
+    # Check if already authenticated today
+    if kite_auth.is_authenticated:
+        # Initialize all Kite-dependent services from saved session
+        kite = kite_auth.get_kite()
+        if not market_data:
+            market_data = MarketDataService(kite)
+        if not order_mgr:
+            order_mgr = OrderManager(kite, risk_mgr, journal)
+        if not position_monitor:
+            position_monitor = PositionMonitor(kite, order_mgr, journal, risk_mgr)
+        if not oi_scanner:
+            oi_scanner = OIScanner(kite)
+        logger.info("All Kite services initialized from saved session")
+        return {
+            "status": "already_authenticated",
+            "message": "You're already logged in for today!",
+            **kite_auth.get_status(),
+        }
+
+    login_url = kite_auth.get_login_url()
+    return {
+        "status": "login_required",
+        "login_url": login_url,
+        "instructions": (
+            "1. Open the login_url in your browser\n"
+            "2. Log in with your Zerodha credentials\n"
+            "3. After login, you'll be redirected to a URL like:\n"
+            "   https://127.0.0.1/?request_token=XXXXX&action=login\n"
+            "4. Copy the request_token value\n"
+            "5. POST it to /api/kite/session"
+        ),
+    }
+
+
+def _login_page(title: str, body: str, ok: bool) -> HTMLResponse:
+    colour = "#22c55e" if ok else "#f59e0b"
+    refresh = ""
+    closer = ""
+    if ok:
+        # tell the dashboard tab that login finished, then close this tab
+        closer = ('<script>if (window.opener) { try { window.opener.postMessage("kite-connected", window.location.origin); } catch (e) {} }'
+                  'setTimeout(function () { window.close(); }, 1500);</script>')
+    page = (
+        '<!doctype html><html><head><meta charset="utf-8">' + refresh + '<title>Kestrel login</title>'
+        '<style>body{font-family:system-ui,sans-serif;background:#0b1020;color:#e5e7eb;display:flex;'
+        'min-height:100vh;align-items:center;justify-content:center;margin:0}'
+        '.card{max-width:460px;padding:28px;border:1px solid #1f2937;border-radius:12px;background:#111827}'
+        'h1{font-size:20px;margin:0 0 12px;color:' + colour + '}p{line-height:1.5;margin:0}</style></head>'
+        '<body><div class="card"><h1>' + html_escape(title) + '</h1><p>' + html_escape(body) + '</p></div>' + closer + '</body></html>'
+    )
+    return HTMLResponse(page, status_code=200 if ok else 400)
+
+
+@app.get("/api/kite/callback")
+async def kite_callback(request_token: str = "", status: str = "", action: str = ""):
+    """Kite sends the browser here after you log in. Exchanges the token and reconnects, with no copy-paste."""
+    global kite_auth
+    if not request_token or (status and status != "success"):
+        return _login_page("Login not completed", "Go back to Kestrel and press Log in to Kite again.", ok=False)
+    try:
+        if kite_auth is None:
+            kite_auth = KiteAuth()
+        await kite_session(request_token)
+    except HTTPException as e:
+        return _login_page("Kite login failed", str(e.detail), ok=False)
+    except Exception as e:
+        logger.warning(f"Kite callback failed: {e}")
+        return _login_page("Kite login failed", "Check the Kestrel console for details.", ok=False)
+    name = ""
+    try:
+        name = (kite_auth.get_status() or {}).get("user_name", "") or ""
+    except Exception:
+        pass
+    who = f" as {name}" if name else ""
+    return _login_page("Connected to Kite", f"Logged in{who}. You can close this tab. Kestrel is in your first tab.", ok=True)
+
+
+@app.post("/api/kite/session")
+async def kite_session(request_token: str):
+    """
+    Step 2: Exchange request_token for access_token.
+    This completes authentication for the day.
+    """
+    global kite_auth, market_data, order_mgr, position_monitor, oi_scanner
+
+    if not kite_auth:
+        raise HTTPException(400, "Call /api/kite/login first")
+
+    result = kite_auth.generate_session(request_token)
+
+    if result.get("success"):
+        # Initialize all Kite-dependent services
+        kite = kite_auth.get_kite()
+        market_data = MarketDataService(kite)
+        order_mgr = OrderManager(kite, risk_mgr, journal)
+        position_monitor = PositionMonitor(kite, order_mgr, journal, risk_mgr)
+        oi_scanner = OIScanner(kite)
+
+        logger.info("All Kite services initialized")
+        return {
+            "status": "authenticated",
+            **result,
+            "services": {
+                "market_data": True,
+                "order_manager": True,
+                "position_monitor": True,
+                "oi_scanner": True,
+            },
+        }
+    else:
+        raise HTTPException(401, result.get("error", "Authentication failed"))
+
+
+# ══════════════════════════════════════════════════════════════════
+# LIVE MARKET DATA
+# ══════════════════════════════════════════════════════════════════
+
+@app.post("/api/kite/disconnect")
+async def kite_disconnect():
+    """Disconnect Kite session and reset all services."""
+    global kite_auth, market_data, order_mgr, position_monitor, oi_scanner
+    if position_monitor and position_monitor.is_running:
+        position_monitor.stop()
+    if oi_scanner and oi_scanner.is_running:
+        oi_scanner.stop_hourly()
+    kite_auth = None
+    market_data = None
+    order_mgr = None
+    position_monitor = None
+    oi_scanner = None
+    logger.info("Kite disconnected — all services reset")
+    try:
+        from kite.auth import TOKEN_FILE
+        TOKEN_FILE.unlink(missing_ok=True)   # so the auto-connect does not restore the saved login
+        logger.info("Saved Kite token cleared")
+    except Exception as e:
+        logger.warning(f"Could not clear saved token: {e}")
+    return {"status": "disconnected"}
+
+
+@app.get("/api/live/health")
+async def live_health():
+    """Link to Kite: online or offline, when it dropped, and why."""
+    from scanner import connection_watch as cw
+    return cw.status()
+
+
+@app.get("/api/live/snapshot")
+async def live_market_snapshot():
+    """Get live market snapshot (VIX, Nifty, BankNifty) from Kite."""
+    if not market_data:
+        return {"india_vix": 0, "nifty_spot": 0, "banknifty_spot": 0, "nifty_change_pct": 0, "banknifty_change_pct": 0, "authenticated": False}
+    try:
+        return market_data.get_market_snapshot()
+    except Exception as e:
+        raise HTTPException(500, f"Failed to fetch market data: {e}")
+
+
+@app.get("/api/live/option-chain")
+async def live_option_chain(underlying: str = "NIFTY", expiry: str | None = None):
+    """Get live option chain with LTP, OI, and approximate delta."""
+    if not market_data:
+        return {"options": [], "authenticated": False}
+    try:
+        return market_data.get_option_chain(underlying, expiry)
+    except Exception as e:
+        raise HTTPException(500, f"Failed to fetch option chain: {e}")
+
+
+@app.get("/api/live/positions")
+async def live_positions():
+    """Get current positions from Kite."""
+    if not market_data:
+        return {"net": [], "day": [], "authenticated": False}
+    return market_data.get_positions()
+
+
+@app.get("/api/live/orders")
+async def live_orders():
+    """Get today's orders from Kite."""
+    if not market_data:
+        return []
+    return market_data.get_orders()
+
+
+@app.get("/api/live/margins")
+async def live_margins():
+    """Get account margins."""
+    if not market_data:
+        return {"equity": {}, "commodity": {}, "authenticated": False}
+    return market_data.get_margins()
+
+
+@app.get("/api/live/pre-market")
+async def live_pre_market():
+    """
+    Generate pre-market report using LIVE data from Kite.
+    No manual input needed — fetches VIX, spot prices automatically.
+    """
+    if not market_data:
+        raise HTTPException(400, "Not authenticated.")
+    try:
+        snapshot = market_data.get_market_snapshot()
+        report = scanner.generate_report(
+            india_vix=snapshot["india_vix"],
+            nifty_spot=snapshot["nifty_spot"],
+            banknifty_spot=snapshot["banknifty_spot"],
+            nifty_change_pct=snapshot["nifty_change_pct"],
+        )
+        text_report = scanner.print_report(report)
+        return {
+            "source": "live",
+            "market_snapshot": snapshot,
+            "report": {
+                "date": report.date,
+                "regime": report.regime.regime.value,
+                "vix": report.regime.india_vix,
+                "nifty": report.regime.nifty_spot,
+                "banknifty": report.regime.banknifty_spot,
+                "bias": report.morning_bias,
+                "suggested_strategies": report.suggested_strategies,
+                "setups": report.suggested_setups,
+                "risk_state": {
+                    "daily_pnl": report.risk_state.daily_pnl,
+                    "weekly_pnl": report.risk_state.weekly_pnl,
+                    "monthly_pnl": report.risk_state.monthly_pnl,
+                    "open_positions": report.risk_state.open_positions,
+                    "drawdown_pct": report.risk_state.drawdown_pct,
+                },
+                "notes": report.regime.regime_notes,
+            },
+            "text": text_report,
+        }
+    except Exception as e:
+        raise HTTPException(500, f"Failed to generate live report: {e}")
+
+
+# ══════════════════════════════════════════════════════════════════
+# TRADE PROPOSALS — Propose → Approve → Execute
+# ══════════════════════════════════════════════════════════════════
+
+@app.post("/api/trade/propose")
+async def propose_trade(data: ProposalInput):
+    """
+    Create a trade proposal.
+
+    The system will:
+    1. Fetch live option chain (if authenticated)
+    2. Select strikes based on strategy rules
+    3. Run risk checklist
+    4. Create a proposal for your approval
+
+    You can also pass pre-built legs for manual proposals.
+    """
+    if not order_mgr:
+        raise HTTPException(400, "Not authenticated. Call /api/kite/login first.")
+
+    try:
+        # Get current market data
+        snapshot = market_data.get_market_snapshot()
+        vix = snapshot["india_vix"]
+        spot = snapshot["nifty_spot"] if data.underlying == "NIFTY" else snapshot["banknifty_spot"]
+        regime = engine.classify_regime(vix)
+
+        if data.legs:
+            # Manual legs provided
+            legs = data.legs
+        else:
+            # Auto-select strikes from option chain
+            chain = market_data.get_option_chain(
+                data.underlying,
+                data.expiry,
+            )
+            # Automatic strike selection on this endpoint is disabled: it cannot read
+            # the current option-chain format. Trade ideas come from the Engine (Telegram
+            # or the Engine tab), which builds and checks the legs itself.
+            raise HTTPException(
+                400,
+                "Automatic strike selection is disabled here. Use the Engine tab or Telegram "
+                "to build and approve trades.",
+            )
+            setup = engine.select_strikes(
+                strategy=data.strategy,
+                underlying=data.underlying,
+                spot=spot,
+                option_chain=chain,
+                vix=vix,
+            )
+            if not setup or "error" in setup:
+                raise HTTPException(
+                    400,
+                    (setup or {}).get("error", "Could not find suitable strikes for this setup"),
+                )
+            legs = setup.get("legs", [])
+
+        lot_size = market_data.get_lot_size(data.underlying)
+
+        proposal = order_mgr.create_proposal(
+            underlying=data.underlying,
+            strategy=data.strategy,
+            legs=legs,
+            regime=regime.value,
+            direction=data.direction,
+            expiry=data.expiry or market_data.get_nearest_expiry(data.underlying),
+            spot=spot,
+            vix=vix,
+            setup_reason=data.setup_reason,
+            lot_size=lot_size,
+            num_lots=data.num_lots,
+        )
+
+        return proposal.to_dict()
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(500, f"Failed to create proposal: {e}")
+
+
+@app.get("/api/trade/proposals")
+async def get_proposals(status: str | None = None):
+    """Get all trade proposals. Filter by status: pending, placed, rejected, etc."""
+    if not order_mgr:
+        return []
+    return order_mgr.get_proposals(status)
+
+
+@app.post("/api/trade/approve/{proposal_id}")
+async def approve_trade(proposal_id: str, data: ApprovalInput | None = None):
+    """
+    APPROVE a proposal — this places REAL orders on Kite.
+    Only call this when you've reviewed and want to execute.
+    """
+    if not order_mgr:
+        raise HTTPException(400, "Not authenticated.")
+
+    emotion = data.emotion if data else "calm"
+    result = order_mgr.execute_proposal(proposal_id, emotion=emotion)
+
+    if not result.get("success"):
+        raise HTTPException(400, result.get("error", "Execution failed"))
+
+    # Start monitoring if orders were placed
+    if result.get("placed") and position_monitor:
+        proposal = order_mgr.get_proposal(proposal_id)
+        if proposal:
+            for leg in proposal.legs:
+                if leg.order_id:
+                    position_monitor.add_position(MonitoredPosition(
+                        journal_trade_id=proposal.journal_trade_id,
+                        tradingsymbol=leg.tradingsymbol,
+                        exchange=leg.exchange,
+                        quantity=-leg.quantity if leg.transaction_type == "SELL" else leg.quantity,
+                        entry_price=leg.price,
+                        stop_loss=leg.price * 2 if leg.transaction_type == "SELL" else leg.price * 0.5,
+                        target=leg.price * 0.1 if leg.transaction_type == "SELL" else leg.price * 1.5,
+                        strategy=proposal.strategy,
+                        underlying=proposal.underlying,
+                    ))
+
+    return result
+
+
+@app.post("/api/trade/reject/{proposal_id}")
+async def reject_trade(proposal_id: str, reason: str = ""):
+    """Reject a proposal — no orders placed."""
+    if not order_mgr:
+        raise HTTPException(400, "Not authenticated.")
+    return order_mgr.reject_proposal(proposal_id, reason)
+
+
+@app.post("/api/trade/cancel/{proposal_id}")
+async def cancel_trade(proposal_id: str):
+    """Cancel all open orders for a placed proposal."""
+    if not order_mgr:
+        raise HTTPException(400, "Not authenticated.")
+    return order_mgr.cancel_orders(proposal_id)
+
+
+@app.get("/api/trade/sync/{proposal_id}")
+async def sync_order_status(proposal_id: str):
+    """Sync order fill status from Kite."""
+    if not order_mgr:
+        raise HTTPException(400, "Not authenticated.")
+    return order_mgr.sync_order_status(proposal_id)
+
+
+# ══════════════════════════════════════════════════════════════════
+# POSITION MONITOR
+# ══════════════════════════════════════════════════════════════════
+
+@app.get("/api/monitor/positions")
+async def monitored_positions():
+    """Get all positions being monitored for SL/target."""
+    if not position_monitor:
+        return {"running": False, "positions": []}
+    return {
+        "running": position_monitor.is_running,
+        "positions": position_monitor.get_monitored(),
+    }
+
+
+@app.post("/api/monitor/start")
+async def start_monitor(interval: int = 10):
+    """Start the position monitor (checks every N seconds)."""
+    if not position_monitor:
+        raise HTTPException(400, "Not authenticated.")
+    if position_monitor.is_running:
+        return {"status": "already_running"}
+
+    # Start in background
+    asyncio.create_task(position_monitor.start(interval))
+    return {"status": "started", "interval_seconds": interval}
+
+
+@app.post("/api/monitor/stop")
+async def stop_monitor():
+    """Stop the position monitor."""
+    if position_monitor:
+        position_monitor.stop()
+    return {"status": "stopped"}
+
+
+# ══════════════════════════════════════════════════════════════════
+# ORIGINAL ENDPOINTS (always work, with or without Kite)
+# ══════════════════════════════════════════════════════════════════
+
+# ── Pre-Market & Regime (manual input) ──────────────────────────
+
+@app.post("/api/pre-market")
+async def pre_market_report(data: MarketData):
+    """Generate the morning pre-market report (manual data input)."""
+    report = scanner.generate_report(
+        india_vix=data.india_vix,
+        nifty_spot=data.nifty_spot,
+        banknifty_spot=data.banknifty_spot,
+        nifty_change_pct=data.nifty_change_pct,
+        sgx_nifty=data.sgx_nifty,
+        us_futures_change_pct=data.us_futures_change_pct,
+        asia_sentiment=data.asia_sentiment,
+        events_today=data.events_today,
+        events_this_week=data.events_this_week,
+        adx=data.adx,
+        rsi=data.rsi,
+        pcr_oi=data.pcr_oi,
+        max_pain=data.max_pain,
+    )
+    text_report = scanner.print_report(report)
+    return {
+        "report": {
+            "date": report.date,
+            "regime": report.regime.regime.value,
+            "vix": report.regime.india_vix,
+            "nifty": report.regime.nifty_spot,
+            "banknifty": report.regime.banknifty_spot,
+            "bias": report.morning_bias,
+            "suggested_strategies": report.suggested_strategies,
+            "setups": report.suggested_setups,
+            "events_today": report.events_today,
+            "risk_state": {
+                "daily_pnl": report.risk_state.daily_pnl,
+                "weekly_pnl": report.risk_state.weekly_pnl,
+                "monthly_pnl": report.risk_state.monthly_pnl,
+                "open_positions": report.risk_state.open_positions,
+                "drawdown_pct": report.risk_state.drawdown_pct,
+            },
+            "notes": report.regime.regime_notes,
+        },
+        "text": text_report,
+    }
+
+
+@app.post("/api/regime")
+async def classify_regime(data: MarketData):
+    """Classify market regime from current data."""
+    snapshot = detector.analyze(
+        india_vix=data.india_vix,
+        nifty_spot=data.nifty_spot,
+        banknifty_spot=data.banknifty_spot,
+        nifty_change_pct=data.nifty_change_pct,
+        adx_14=data.adx,
+        rsi_14=data.rsi,
+        pcr_oi=data.pcr_oi,
+        max_pain=data.max_pain,
+    )
+    regime_filter = detector.get_strategy_filter(snapshot.regime)
+    strategies = engine.get_strategies_for_regime(snapshot.regime)
+    return {
+        "regime": snapshot.regime.value,
+        "vix": snapshot.india_vix,
+        "notes": snapshot.regime_notes,
+        "strategies": strategies,
+        "dos_and_donts": regime_filter,
+    }
+
+
+# ── Risk Management ─────────────────────────────────────────────
+
+def _kite_day_pnl():
+    """Kite's day P&L (realised + unrealised) across all positions, including manual trades."""
+    if not kite_auth or not kite_auth.is_authenticated:
+        return None
+    pos = (kite_auth.get_kite().positions() or {}).get("net", []) or []
+    return sum(p.get("pnl") or 0 for p in pos)
+
+
+risk_mgr.live_pnl_provider = _kite_day_pnl
+
+
+class DailyLossLimit(BaseModel):
+    max_daily_loss_inr: float
+
+
+@app.post("/api/risk/limit")
+async def set_daily_loss_limit(body: DailyLossLimit):
+    try:
+        return await asyncio.to_thread(risk_mgr.set_daily_loss_limit, body.max_daily_loss_inr)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/risk")
+async def risk_state():
+    """Get current risk state."""
+    can = await asyncio.to_thread(risk_mgr.can_trade)
+    state = risk_mgr.get_risk_state()
+    return {
+        "can_trade": can["allowed"],
+        "reason": can["reason"],
+        "checks": can["checks"],
+        "state": state,
+        "daily_loss_limit": risk_mgr._risk["max_daily_loss_inr"],
+        "lock_active": risk_mgr._lock_active(),
+    }
+
+
+@app.post("/api/risk/validate")
+async def validate_trade(data: TradeValidation):
+    """Validate a specific trade against risk rules."""
+    result = risk_mgr.validate_trade(
+        strategy=data.strategy,
+        risk_inr=data.risk_inr,
+        lots=data.lots,
+        margin_required=data.margin_required,
+        direction=data.direction,
+    )
+    return result
+
+
+@app.post("/api/risk/checklist")
+async def run_checklist(data: ChecklistInput):
+    """Run the full entry checklist."""
+    result = risk_mgr.run_checklist(
+        regime=data.regime,
+        strategy=data.strategy,
+        vix=data.vix,
+        risk_inr=data.risk_inr,
+        upcoming_events=data.upcoming_events,
+        bid_ask_spread_pct=data.bid_ask_spread_pct,
+    )
+    return result
+
+
+@app.post("/api/risk/position-size")
+async def calc_position_size(
+    premium_per_lot: float,
+    lot_size: int = 25,
+    strategy: str = "short_strangle",
+    vix: float = 15.0,
+):
+    """Calculate position size based on risk rules."""
+    return risk_mgr.calculate_position_size(premium_per_lot, lot_size, strategy, vix)
+
+
+# ── Trade Journal ────────────────────────────────────────────────
+
+@app.post("/api/journal/trade")
+async def log_trade(data: TradeInput):
+    """Log a new trade to the journal."""
+    from core.models import TradeEntry
+
+    entry = TradeEntry(
+        trade_date=datetime.now().strftime("%Y-%m-%d"),
+        timestamp_entry=datetime.now().isoformat(),
+        underlying=data.underlying,
+        strategy=data.strategy,
+        direction=data.direction,
+        regime_at_entry=data.regime_at_entry,
+        vix_at_entry=data.vix_at_entry,
+        spot_at_entry=data.spot_at_entry,
+        setup_reason=data.setup_reason,
+        max_risk_inr=data.max_risk_inr,
+        planned_stop_loss=data.planned_stop_loss,
+        planned_target=data.planned_target,
+        premium_collected=data.premium_collected,
+        premium_paid=data.premium_paid,
+        margin_used=data.margin_used,
+        emotion_at_entry=data.emotion_at_entry,
+        legs=data.legs,
+        notes=data.notes,
+        status="entered",
+    )
+
+    if data.planned_stop_loss and data.planned_target:
+        entry.risk_reward_ratio = data.planned_target / data.planned_stop_loss
+
+    trade_id = journal.log_trade(entry)
+    return {"id": trade_id, "status": "logged"}
+
+
+@app.patch("/api/journal/trade/{trade_id}")
+async def update_trade(trade_id: str, data: TradeUpdate):
+    """Update a trade (exit, add lesson, etc.)."""
+    fields = data.model_dump(exclude_none=True)
+    if "status" in fields and fields["status"] == "exited":
+        fields["exit_ts"] = datetime.now().isoformat()
+    ok = journal.update_trade(trade_id, **fields)
+    if not ok:
+        raise HTTPException(404, "Trade not found or no valid fields")
+    return {"id": trade_id, "updated": True}
+
+
+@app.get("/api/journal/trades")
+async def get_trades(
+    start_date: str | None = None,
+    end_date: str | None = None,
+    strategy: str | None = None,
+    underlying: str | None = None,
+    status: str | None = None,
+    limit: int = 50,
+):
+    """Query trades with filters."""
+    return journal.get_trades(
+        start_date=start_date,
+        end_date=end_date,
+        strategy=strategy,
+        underlying=underlying,
+        status=status,
+        limit=limit,
+    )
+
+
+@app.get("/api/journal/trade/{trade_id}")
+async def get_trade(trade_id: str):
+    """Get a single trade."""
+    t = journal.get_trade(trade_id)
+    if not t:
+        raise HTTPException(404, "Trade not found")
+    return t
+
+
+@app.get("/api/journal/open")
+async def get_open_trades():
+    """Get all open positions."""
+    return journal.get_open_trades()
+
+
+@app.get("/api/journal/daily")
+async def daily_summary(date: str | None = None):
+    """Get daily trading summary."""
+    return journal.get_daily_summary(date)
+
+
+# ── Performance Analytics ────────────────────────────────────────
+
+@app.get("/api/analytics/performance")
+async def performance(period: str = "monthly"):
+    """Get performance metrics."""
+    from dataclasses import asdict
+    metrics = journal.get_performance(period)
+    return asdict(metrics)
+
+
+@app.get("/api/analytics/emotions")
+async def emotion_analysis(start_date: str | None = None):
+    """Analyze emotional patterns in trading."""
+    return journal.get_emotion_analysis(start_date)
+
+
+@app.get("/api/analytics/export")
+async def export_trades(start_date: str | None = None):
+    """Export trades to CSV."""
+    filepath = str(Path(__file__).parent / "data" / "trades_export.csv")
+    result = journal.export_csv(filepath, start_date)
+    return {"message": result, "file": filepath}
+
+
+# ── Strategy Engine ──────────────────────────────────────────────
+
+@app.get("/api/strategy/for-regime")
+async def strategies_for_regime(vix: float):
+    """Get strategies appropriate for current VIX level."""
+    regime = engine.classify_regime(vix)
+    info = engine.get_regime_info(regime)
+    strategies = engine.get_strategies_for_regime(regime)
+    return {
+        "regime": info,
+        "strategies": strategies,
+    }
+
+
+@app.get("/api/strategy/{name}")
+async def strategy_rules(name: str):
+    """Get full rules for a strategy."""
+    rules = engine.get_strategy_rules(name)
+    if not rules:
+        raise HTTPException(404, f"Strategy '{name}' not found")
+    return rules
+
+
+# ══════════════════════════════════════════════════════════════════
+# OI SCANNER — Open Interest Buildup Detection
+# ══════════════════════════════════════════════════════════════════
+
+@app.post("/api/scanner/oi/scan")
+async def run_oi_scan():
+    """Run a full OI scan on all F&O stock futures."""
+    if not oi_scanner:
+        raise HTTPException(400, "Not authenticated. Connect Kite first.")
+    try:
+        results = oi_scanner.scan()
+        return {
+            "status": "complete",
+            "total": len(results),
+            "summary": oi_scanner.get_summary(),
+        }
+    except Exception as e:
+        raise HTTPException(500, f"OI scan failed: {e}")
+
+
+@app.get("/api/scanner/oi/results")
+async def oi_results(signal: str | None = None, min_strength: float = 0.0):
+    """Get last OI scan results. Filter by signal type and minimum strength."""
+    if not oi_scanner:
+        return {"results": [], "count": 0, "summary": {"scanned": 0, "timestamp": None}}
+
+    if signal == "long_buildup":
+        data = oi_scanner.get_long_buildup(min_strength)
+    elif signal == "short_buildup":
+        data = oi_scanner.get_short_buildup(min_strength)
+    elif signal == "short_covering":
+        data = oi_scanner.get_short_covering()
+    elif signal == "long_unwinding":
+        data = oi_scanner.get_long_unwinding()
+    else:
+        data = oi_scanner.get_last_scan()
+        if min_strength > 0:
+            data = [d for d in data if d["signal_strength"] >= min_strength]
+
+    return {
+        "results": data,
+        "count": len(data),
+        "summary": oi_scanner.get_summary(),
+    }
+
+
+@app.get("/api/scanner/oi/summary")
+async def oi_summary():
+    """Get OI scan summary (counts by signal type)."""
+    if not oi_scanner:
+        return {"scanned": 0, "timestamp": None, "scanner_running": False}
+    summary = oi_scanner.get_summary()
+    summary["scanner_running"] = oi_scanner.is_running
+    return summary
+
+
+@app.post("/api/scanner/oi/start")
+async def start_oi_scanner():
+    """Start the hourly OI scanner (10:15 to 15:30 IST)."""
+    if not oi_scanner:
+        raise HTTPException(400, "Not authenticated.")
+    if oi_scanner.is_running:
+        return {"status": "already_running"}
+    asyncio.create_task(oi_scanner.start_hourly())
+    return {"status": "started", "schedule": "Every hour from 10:15 to 15:30 IST"}
+
+
+@app.post("/api/scanner/oi/stop")
+async def stop_oi_scanner():
+    """Stop the hourly OI scanner."""
+    if oi_scanner:
+        oi_scanner.stop_hourly()
+    return {"status": "stopped"}
+
+
+@app.get("/api/scanner/oi/backtest")
+async def oi_backtest(signal_date: str, trade_date: str):
+    """
+    Backtest OI signals.
+    signal_date: Date to read OI signals from (e.g. 2026-11-20 = Thursday)
+    trade_date: Date we would have traded (e.g. 2026-11-21 = Friday)
+    """
+    if not oi_scanner:
+        raise HTTPException(400, "Not authenticated.")
+    try:
+        result = oi_scanner.backtest(signal_date, trade_date)
+        if "error" in result:
+            raise HTTPException(400, result["error"])
+        return result
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(500, f"Backtest failed: {e}")
+
+
+@app.get("/api/scanner/oi/history")
+async def oi_scan_history():
+    """Get today's scan history (hourly snapshots)."""
+    if not oi_scanner:
+        return []
+    return oi_scanner.get_scan_history()
+
+
+# ── AI Assistant ──────────────────────────────────────────────
+
+ai_assistant = None
+_ai_api_key = os.getenv("ANTHROPIC_API_KEY")
+if _ai_api_key:
+    logger.info("Anthropic API key found — AI assistant available")
+else:
+    logger.warning("No ANTHROPIC_API_KEY in .env — AI assistant disabled")
+
+# Store conversation histories per session (simple in-memory)
+_ai_conversations: dict[str, list] = {}
+
+
+class AIChatRequest(BaseModel):
+    message: str
+    session_id: str = "default"
+
+
+@app.post("/api/ai/chat")
+async def ai_chat(req: AIChatRequest):
+    global ai_assistant
+    if not _ai_api_key:
+        raise HTTPException(400, "AI assistant not configured — add ANTHROPIC_API_KEY to .env")
+
+    # Lazy-init assistant (needs oi_scanner which may not exist at import time)
+    if not ai_assistant:
+        from ai.assistant import TradingAssistant
+        # Use the global oi_scanner if authenticated, otherwise create a bare one
+        scanner = oi_scanner
+        if not scanner:
+            # Create a scanner without kite for backtesting (uses historical data files)
+            raise HTTPException(400, "Connect to Kite first — the AI assistant needs market data access for backtesting.")
+        ai_assistant = TradingAssistant(api_key=_ai_api_key, oi_scanner=scanner)
+
+    # Get or create conversation history
+    history = _ai_conversations.get(req.session_id, [])
+
+    try:
+        result = await asyncio.to_thread(
+            _run_ai_chat_sync, ai_assistant, req.message, history
+        )
+        # Save conversation history
+        _ai_conversations[req.session_id] = result.get("messages", [])
+        return result
+    except Exception as e:
+        logger.error(f"AI chat error: {e}")
+        raise HTTPException(500, f"AI assistant error: {str(e)}")
+
+
+def _run_ai_chat_sync(assistant, message, history):
+    """Run the synchronous Claude API call in a thread."""
+    import anthropic
+    # Need to call the sync version since anthropic SDK is sync
+    result = {}
+    # Build messages from history
+    messages = list(history) if history else []
+    messages.append({"role": "user", "content": message})
+
+    # Keep last 20 messages
+    if len(messages) > 20:
+        messages = messages[-20:]
+
+    backtest_results = []
+
+    for _ in range(5):  # max tool-use iterations
+        response = assistant.client.messages.create(
+            model=assistant.model,
+            max_tokens=4096,
+            system=assistant._get_system_prompt(),
+            tools=assistant._get_tools() if hasattr(assistant, '_get_tools') else TOOLS,
+            messages=messages,
+        )
+
+        if response.stop_reason == "tool_use":
+            assistant_content = response.content
+            # Keep every block as returned (text, tool_use, thinking) so the API accepts it back
+            messages.append({"role": "assistant", "content": [
+                b.model_dump(exclude_none=True) for b in assistant_content
+            ]})
+
+            tool_results = []
+            for block in assistant_content:
+                if block.type == "tool_use":
+                    logger.info(f"AI calling tool: {block.name}({json.dumps(block.input)})")
+                    raw = assistant._execute_tool(block.name, block.input)
+                    backtest_results.append({
+                        "tool": block.name,
+                        "input": block.input,
+                        "result": json.loads(raw),
+                    })
+                    tool_results.append({
+                        "type": "tool_result",
+                        "tool_use_id": block.id,
+                        "content": raw,
+                    })
+
+            messages.append({"role": "user", "content": tool_results})
+        else:
+            text = ""
+            for block in response.content:
+                if hasattr(block, "text"):
+                    text += block.text
+
+            messages.append({"role": "assistant", "content": text})
+            chart_data = assistant._extract_chart_data(backtest_results)
+
+            return {
+                "response": text,
+                "backtest_data": backtest_results if backtest_results else None,
+                "chart_data": chart_data,
+                "messages": messages,
+            }
+
+    return {"response": "Hit maximum iterations.", "backtest_data": None, "chart_data": None, "messages": messages}
+
+
+# Import TOOLS from assistant module at module level
+try:
+    from ai.assistant import TOOLS
+except ImportError:
+    TOOLS = []
+
+
+@app.get("/api/scanner/oi/spikes")
+async def oi_spike_scan(start: str, end: str, min_oi_chg: float = 2.0, multiple: float = 3.0):
+    """Sudden OI spikes on 30-minute bars between start and end (YYYY-MM-DD)."""
+    if not oi_scanner:
+        raise HTTPException(400, "Connect to Kite first")
+    return await asyncio.to_thread(oi_scanner.spike_scan, start, end, min_oi_chg, multiple)
+
+
+def _require_kite():
+    if not kite_auth or not kite_auth.is_authenticated:
+        raise HTTPException(400, "Connect to Kite first")
+    return kite_auth.get_kite()
+
+
+@app.get("/api/expiries")
+async def expiry_list(months: int = 3):
+    """Upcoming F&O expiries grouped by date, soonest first. Expired dates drop off automatically."""
+    from scanner import options_chain as oc
+    kite = _require_kite()
+    rows = await asyncio.to_thread(oc._instruments, kite)
+    return oc.expiry_calendar(rows, months=months)
+
+
+@app.get("/api/option-chain")
+async def option_chain(underlying: str, expiry: str, window: int = 12):
+    """Option chain for one underlying and expiry (YYYY-MM-DD), with PCR, max pain, ATM IV."""
+    from scanner import options_chain as oc
+    kite = _require_kite()
+    exp = datetime.strptime(expiry, "%Y-%m-%d").date()
+    return await asyncio.to_thread(oc.build_chain, kite, underlying.upper(), exp, window)
+
+
+@app.get("/api/live/risk")
+async def live_risk():
+    """Risk for every open option position, including trades placed directly in Kite."""
+    from scanner import portfolio_watch as pw
+    kite = _require_kite()
+    limit = risk_mgr._risk["max_daily_loss_inr"] if risk_mgr else 0
+    return await asyncio.to_thread(pw.snapshot, kite, limit)
+
+
+@app.get("/api/engine/nearest-expiry")
+async def engine_nearest_expiry(underlying: str = "NIFTY"):
+    """Nearest live expiry for an underlying (used by the Trade tab)."""
+    from scanner.pro_tools import _nearest_expiry
+    kite = _require_kite()
+    exp = await asyncio.to_thread(_nearest_expiry, kite, underlying.upper())
+    return {"expiry": exp.isoformat() if exp else None}
+
+
+@app.get("/api/engine/suggest")
+async def engine_suggest(underlying: str, expiry: str):
+    """Score the daily checklist and show the suggested spread (nothing is placed)."""
+    from scanner import trade_engine as te
+    from scanner.options_chain import today_ist
+    kite = _require_kite()
+    exp = datetime.strptime(expiry, "%Y-%m-%d").date()
+    return await asyncio.to_thread(te.suggest, kite, order_mgr, risk_mgr, underlying.upper(), exp, False,
+                                   expiry_mode=(exp == today_ist()))
+
+
+@app.post("/api/engine/propose")
+async def engine_propose(underlying: str, expiry: str):
+    """Same checklist; if it says SUGGEST, create a proposal for your approval in the Trade tab."""
+    from scanner import trade_engine as te
+    from scanner.options_chain import today_ist
+    kite = _require_kite()
+    if not order_mgr:
+        raise HTTPException(503, "Order manager not ready. Log in to Kite first.")
+    exp = datetime.strptime(expiry, "%Y-%m-%d").date()
+    return await asyncio.to_thread(te.suggest, kite, order_mgr, risk_mgr, underlying.upper(), exp, True,
+                                   expiry_mode=(exp == today_ist()))
+
+
+@app.get("/api/fii-dii")
+async def fii_dii_board():
+    from scanner import fii_dii as fd
+    return fd.board()
+
+
+@app.post("/api/fii-dii/sync")
+async def fii_dii_sync():
+    """Fetch everything that's missing (cash FII/DII, F&O positions) and return the updated board."""
+    from scanner import fii_dii as fd
+    result = await asyncio.to_thread(fd.sync_all)
+    return {"sync": result, **fd.board()}
+
+
+async def _fii_startup_sync():
+    from scanner import fii_dii as fd
+    try:
+        logger.info("FII/DII startup catch-up")
+        await asyncio.to_thread(fd.sync_all)
+    except Exception as e:
+        logger.warning(f"FII/DII startup sync failed: {e}")
+
+
+async def _fii_autofetch_loop():
+    from scanner import fii_dii as fd
+    while True:
+        try:
+            if fd.due_for_autofetch(fd.now_ist()):
+                logger.info("FII/DII scheduled auto-fetch")
+                await asyncio.to_thread(fd.sync_all)
+        except Exception as e:
+            logger.warning(f"FII/DII auto-fetch failed: {e}")
+        await asyncio.sleep(fd.RETRY_EVERY_MIN * 60)
+
+
+@app.get("/api/market/global")
+async def market_global():
+    from scanner import market_feed as mf
+    return await asyncio.to_thread(mf.fetch_global_markets)
+
+
+@app.get("/api/market/futures")
+async def market_futures():
+    """Near-month index futures (NIFTY, BANKNIFTY, FINNIFTY, MIDCPNIFTY, SENSEX) with basis vs spot."""
+    from scanner import index_futures as xf
+    if not kite_auth or not kite_auth.is_authenticated:
+        return {"available": False, "reason": "Connect to Kite to see index futures", "rows": []}
+    kite = kite_auth.get_kite()
+    return await asyncio.to_thread(xf.fetch_index_futures, kite)
+
+
+_stream = None
+_stream_key = None
+
+
+def _get_stream():
+    """Start (or restart after a fresh login) the Kite live feed. None when not logged in."""
+    global _stream, _stream_key
+    if not kite_auth or not kite_auth.is_authenticated:
+        return None
+    kite = kite_auth.get_kite()
+    key = (kite.api_key, kite.access_token)
+    if _stream is None or _stream_key != key:
+        if _stream is not None:
+            _stream.stop()
+        from scanner.live_stream import LiveStream
+        _stream = LiveStream(kite.api_key, kite.access_token)
+        _stream_key = key
+    return _stream
+
+
+@app.websocket("/ws/ticks")
+async def ws_ticks(ws: WebSocket):
+    """Client sends {"tokens": [...]}; server pushes changed quotes about once a second."""
+    await ws.accept()
+    tokens: set[int] = set()
+    last_sent: dict = {}
+    last_status = None
+    try:
+        while True:
+            try:
+                msg = await asyncio.wait_for(ws.receive_text(), timeout=1.0)
+                data = json.loads(msg)
+                tokens = {int(t) for t in data.get("tokens", []) if t is not None}
+                stream = _get_stream()
+                if stream:
+                    stream.set_tokens(tokens)
+                last_sent = {}
+            except asyncio.TimeoutError:
+                pass
+            stream = _get_stream()
+            if stream is None:
+                if last_status != "offline":
+                    await ws.send_json({"status": "offline", "ticks": {}})
+                    last_status = "offline"
+                continue
+            status = "live" if stream.connected else "connecting"
+            snap = stream.snapshot(tokens)
+            changed = {str(k): v for k, v in snap.items() if last_sent.get(k) != v}
+            if changed or status != last_status:
+                await ws.send_json({"status": status, "ticks": changed})
+                last_status = status
+                last_sent.update(snap)
+    except WebSocketDisconnect:
+        return
+    except Exception as e:
+        logger.warning(f"Tick socket closed: {e}")
+
+
+@app.get("/api/account")
+async def account_summary():
+    """Account value from Kite, plus realised P&L for week, month and year from the Kestrel journal."""
+    import sqlite3
+    from datetime import date as _date, timedelta as _td
+    from core import risk_manager as _rm
+    kite = _require_kite()
+
+    def build():
+        margins = kite.margins("equity") or {}
+        avail = margins.get("available") or {}
+        holdings = kite.holdings() or []
+        hold_value = sum((h.get("last_price") or 0) * (h.get("quantity") or 0) for h in holdings)
+        pos = (kite.positions() or {}).get("net", []) or []
+        today_pnl = sum(p.get("pnl") or 0 for p in pos)
+        unrealised = sum(p.get("unrealised") or 0 for p in pos)
+        realised_today = sum(p.get("realised") or 0 for p in pos)
+
+        today = _date.today()
+        periods = {
+            "week": (today - _td(days=today.weekday())).isoformat(),
+            "month": today.replace(day=1).isoformat(),
+            "ytd": today.replace(month=1, day=1).isoformat(),
+        }
+        db = getattr(_rm, "DB_PATH", "data/journal.db")
+        conn = sqlite3.connect(str(db))
+        pnl = {}
+        for k, start in periods.items():
+            row = conn.execute("SELECT COALESCE(SUM(pnl_net),0), COUNT(*) FROM trades WHERE trade_date >= ?", (start,)).fetchone()
+            pnl[k] = {"pnl": round(row[0] or 0, 2), "trades": row[1] or 0, "since": start}
+        first = conn.execute("SELECT MIN(trade_date) FROM trades").fetchone()[0]
+        conn.close()
+        return {
+            "as_of": datetime.now().strftime("%H:%M:%S"),
+            "account_value": round(margins.get("net") or 0, 2),
+            "cash_available": round(avail.get("live_balance") or avail.get("cash") or 0, 2),
+            "holdings_value": round(hold_value, 2),
+            "unrealised_pnl": round(unrealised, 2),
+            "realised_pnl_today": round(realised_today, 2),
+            "today_pnl": round(today_pnl, 2),
+            "pnl": pnl,
+            "journal_first_trade": first,
+        }
+    return await asyncio.to_thread(build)
+
+
+class PayoffRequest(BaseModel):
+    legs: list[dict]
+    lot_size: int = 25
+    spot_mid: float
+
+
+class MarginRequest(BaseModel):
+    legs: list[dict]
+
+
+@app.get("/api/pro/expiry-read")
+async def pro_expiry_read(underlying: str = "NIFTY"):
+    from scanner import pro_tools as pt
+    kite = _require_kite()
+    return await asyncio.to_thread(pt.expiry_read, kite, underlying.upper())
+
+
+@app.post("/api/pro/payoff")
+async def pro_payoff(req: PayoffRequest):
+    from scanner import pro_tools as pt
+    return pt.payoff(req.legs, req.lot_size, req.spot_mid)
+
+
+@app.post("/api/pro/margin")
+async def pro_margin(req: MarginRequest):
+    from scanner import pro_tools as pt
+    kite = _require_kite()
+    return await asyncio.to_thread(pt.basket_margin, kite, req.legs, 0)
+
+
+@app.get("/api/pro/greeks")
+async def pro_greeks():
+    from scanner import pro_tools as pt
+    kite = _require_kite()
+    return await asyncio.to_thread(pt.portfolio_greeks, kite)
+
+
+@app.get("/api/levels/scan")
+async def levels_scan():
+    """Latest level scan (data/level_scan_*.csv). Read-only."""
+    from levels import views
+    return await asyncio.to_thread(views.latest_scan)
+
+
+@app.get("/api/prob/latest")
+async def prob_latest():
+    """Strike probabilities from the last model run (data/prob_model/latest.json). Read-only."""
+    from levels import prob_live
+    return await asyncio.to_thread(prob_live.latest)
+
+
+PROB_QUOTE = {"NIFTY": "NSE:NIFTY 50", "SENSEX": "BSE:SENSEX"}
+
+
+@app.get("/api/prob/live")
+async def prob_live_now(symbol: str = "NIFTY", entry: str = "open"):
+    """Recompute strike probabilities with the live index price (the open for expiry morning). Read-only."""
+    from levels import prob_live
+    symbol, entry = symbol.upper(), entry.lower()
+    if symbol not in PROB_QUOTE or entry not in ("open", "close"):
+        raise HTTPException(400, "symbol must be NIFTY or SENSEX; entry must be open or close")
+    if not kite_auth or not kite_auth.is_authenticated:
+        raise HTTPException(401, "Log in to Kite to use live prices")
+    q = await asyncio.to_thread(kite_auth.get_kite().quote, [PROB_QUOTE[symbol]])
+    data = q.get(PROB_QUOTE[symbol]) or {}
+    price = (data.get("ohlc") or {}).get("open") if entry == "open" else data.get("last_price")
+    if not price:
+        raise HTTPException(503, "No live price from Kite yet")
+    return await asyncio.to_thread(prob_live.live, symbol, entry, float(price))
+
+
+@app.get("/api/levels/insights")
+async def levels_insights():
+    """Plain-language findings from the latest level and OI backtests. Read-only."""
+    from levels import views
+    return await asyncio.to_thread(views.insights)
+
+
+@app.get("/api/levels/backtest")
+async def levels_backtest(run: str = ""):
+    """Latest (or a named) level backtest run from data/backtest/. Read-only."""
+    from levels import views
+    try:
+        return await asyncio.to_thread(views.backtest, run)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+
+
+@app.get("/api/telegram/log")
+async def telegram_log(limit: int = 100):
+    from scanner import telegram_ops as tg
+    return {"configured": tg.configured(), "running": tg._bot is not None, "entries": tg.read_log(min(limit, 500))}
+
+
+@app.get("/api/pro/journal")
+async def pro_journal():
+    from scanner import pro_tools as pt
+    return await asyncio.to_thread(pt.journal_stats)
+
+
+@app.get("/api/market/etf-proxies")
+async def market_etf_proxies():
+    from scanner import market_feed as mf
+    return await asyncio.to_thread(mf.fetch_etf_proxies)
+
+
+@app.get("/api/market/commodities")
+async def market_commodities():
+    from scanner import market_feed as mf
+    return await asyncio.to_thread(mf.fetch_commodities)
+
+
+@app.get("/api/market/global-futures")
+async def market_global_futures():
+    from scanner import market_feed as mf
+    return await asyncio.to_thread(mf.fetch_global_futures)
+
+
+class AskRequest(BaseModel):
+    question: str
+    session_id: str = "default"
+
+
+_ask_history: dict[str, list[dict]] = {}
+
+
+@app.post("/api/ask")
+async def ask_kestrel(req: AskRequest):
+    """General-purpose market question. Attaches a live snapshot; answers via the Anthropic key in .env."""
+    from scanner import ask as ak
+    if not _ai_api_key:
+        raise HTTPException(400, "Add ANTHROPIC_API_KEY to .env to use Ask Kestrel")
+    question = (req.question or "").strip()
+    if not question:
+        raise HTTPException(400, "Type a question first")
+    kite = kite_auth.get_kite() if kite_auth and kite_auth.is_authenticated else None
+    snapshot = await asyncio.to_thread(ak.build_snapshot, kite)
+    history = _ask_history.get(req.session_id, [])
+    try:
+        text = await asyncio.to_thread(ak.answer, _ai_api_key, question, history, snapshot)
+    except Exception as e:
+        logger.error(f"Ask Kestrel failed: {e}")
+        raise HTTPException(502, f"Claude call failed: {e}")
+    _ask_history[req.session_id] = (history + [
+        {"role": "user", "content": question},
+        {"role": "assistant", "content": text}])[-12:]
+    return {"answer": text, "as_of_ist": snapshot.get("as_of_ist"), "kite_connected": snapshot.get("kite_connected")}
+
+
+@app.post("/api/ask/reset")
+async def ask_reset(session_id: str = "default"):
+    _ask_history.pop(session_id, None)
+    return {"ok": True}
+
+
+@app.get("/api/holidays")
+async def holidays_calendar():
+    from scanner import holidays as hol
+    from scanner.options_chain import today_ist
+    data = hol.load()
+    return {**data, "upcoming": hol.upcoming(today_ist(), 400)}
+
+
+@app.get("/api/market/news")
+async def market_news():
+    from scanner import market_feed as mf
+    return await asyncio.to_thread(mf.fetch_news)
+
+
+@app.get("/api/market/upcoming")
+async def market_upcoming():
+    from scanner import market_feed as mf
+    return await asyncio.to_thread(mf.fetch_upcoming)
+
+
+@app.post("/api/ai/reset")
+async def ai_reset_conversation(session_id: str = "default"):
+    """Reset conversation history for a session."""
+    _ai_conversations.pop(session_id, None)
+    return {"status": "cleared"}
+
+
+@app.get("/api/ai/status")
+async def ai_status():
+    """Check if AI assistant is available."""
+    return {
+        "available": bool(_ai_api_key),
+        "kite_connected": bool(oi_scanner),
+        "ready": bool(_ai_api_key and oi_scanner),
+    }
+
+
+# ── Dashboard (serve static files) ──────────────────────────────
+
+dashboard_dir = Path(__file__).parent / "dashboard" / "dist"
+if dashboard_dir.exists():
+    app.mount("/", StaticFiles(directory=str(dashboard_dir), html=True))
+
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run("app:app", host="127.0.0.1", port=8000, reload=True)

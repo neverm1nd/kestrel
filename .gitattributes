@@ -1,0 +1,7 @@
+# Keep Linux line endings for files the server runs
+*.sh text eol=lf
+*.service text eol=lf
+*.timer text eol=lf
+*.py text eol=lf
+*.ps1 text eol=crlf
+*.bat text eol=crlf

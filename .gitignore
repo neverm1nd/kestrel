@@ -1,0 +1,18 @@
+# Secrets: never commit
+.env
+*.pem
+APIKey.txt
+APISecret.txt
+
+# Data, caches and outputs: copied to the server once, then produced there
+data/
+kestrel_bundle.tgz
+server.log
+*.log
+
+# Backups and Python caches
+*.bak*
+__pycache__/
+*.pyc
+venv/
+.venv/

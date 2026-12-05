@@ -1,0 +1,7 @@
+[Unit]
+Description=Kestrel nightly backup
+
+[Service]
+Type=oneshot
+User=kestrel
+ExecStart=/opt/kestrel/systematic-trading/deploy/backup.sh

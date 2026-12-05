@@ -1,0 +1,609 @@
+"""
+Risk Manager — The gatekeeper of your capital.
+
+No trade enters without passing through here.
+No position stays open beyond its limits.
+This module enforces every rule in your trading plan.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import sqlite3
+from core.db import connect as db_connect
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import yaml
+
+logger = logging.getLogger(__name__)
+
+DB_PATH = Path(__file__).parent.parent / "data" / "journal.db"
+CONFIG_PATH = Path(__file__).parent.parent / "config" / "trading_plan.yaml"
+LOCK_FILE = Path(__file__).parent.parent / "data" / "trading_lock.json"
+OVERRIDE_FILE = Path(__file__).parent.parent / "data" / "risk_override.json"
+LOCK_LOG = Path(__file__).parent.parent / "data" / "risk_events.log"
+
+
+class RiskManager:
+    """
+    Enforces all risk rules from the trading plan.
+
+    Usage:
+        rm = RiskManager()
+
+        # Before any trade
+        check = rm.can_trade()
+        if not check["allowed"]:
+            print(f"BLOCKED: {check['reason']}")
+
+        # Check specific trade
+        ok = rm.validate_trade(strategy="short_strangle", risk_inr=8000, lots=1)
+    """
+
+    def __init__(self, config_path: str | None = None) -> None:
+        path = Path(config_path) if config_path else CONFIG_PATH
+        with open(path, encoding="utf-8") as f:
+            self._config = yaml.safe_load(f)
+        self._risk = self._config["risk"]
+        self._capital = self._config["account"]["capital_allocated"]
+        self.live_pnl_provider = None  # set by the app: returns Kite's day P&L, or None
+        if OVERRIDE_FILE.exists():
+            try:
+                ov = json.loads(OVERRIDE_FILE.read_text(encoding="utf-8"))
+                if "max_daily_loss_inr" in ov:
+                    self._risk["max_daily_loss_inr"] = float(ov["max_daily_loss_inr"])
+            except Exception as e:
+                logger.warning(f"Ignoring unreadable risk override: {e}")
+        self._init_db()
+
+    def _init_db(self) -> None:
+        """Ensure journal DB and tables exist."""
+        DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+        conn = db_connect(DB_PATH)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS trades (
+                id TEXT PRIMARY KEY,
+                trade_date TEXT,
+                underlying TEXT,
+                strategy TEXT,
+                direction TEXT,
+                status TEXT,
+                pnl_net REAL DEFAULT 0,
+                max_risk REAL DEFAULT 0,
+                margin_used REAL DEFAULT 0,
+                followed_plan INTEGER DEFAULT 1,
+                entry_ts TEXT,
+                exit_ts TEXT,
+                data TEXT  -- Full TradeEntry as JSON
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS daily_pnl (
+                date TEXT PRIMARY KEY,
+                pnl REAL DEFAULT 0,
+                trades_count INTEGER DEFAULT 0,
+                limit_hit INTEGER DEFAULT 0
+            )
+        """)
+        conn.commit()
+        conn.close()
+
+    # ── Core Gate: Can I Trade? ──────────────────────────────────
+
+    # ── Daily loss lock and adjustable limit ─────────────────────
+
+    def _today(self) -> str:
+        return datetime.now().strftime("%Y-%m-%d")
+
+    def _log_event(self, event: str, **fields) -> None:
+        LOCK_LOG.parent.mkdir(parents=True, exist_ok=True)
+        line = {"at": datetime.now().isoformat(timespec="seconds"), "event": event, **fields}
+        with open(LOCK_LOG, "a", encoding="utf-8") as f:
+            f.write(json.dumps(line) + "\n")
+
+    def _lock_active(self) -> bool:
+        try:
+            return json.loads(LOCK_FILE.read_text(encoding="utf-8")).get("date") == self._today()
+        except Exception:
+            return False
+
+    def _engage_lock(self, daily: float, limit: float) -> None:
+        if self._lock_active():
+            return
+        LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
+        LOCK_FILE.write_text(json.dumps({"date": self._today(), "loss": round(daily, 2), "limit": limit}), encoding="utf-8")
+        self._log_event("lock_engaged", loss=round(daily, 2), limit=limit)
+        logger.warning(f"Daily loss lock engaged: loss {daily:,.0f} vs limit {limit:,.0f}")
+
+    def manual_stop(self) -> None:
+        """Lock new entries for today from outside (Telegram /stop). Unlocking stays on the dashboard."""
+        LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
+        LOCK_FILE.write_text(json.dumps({"date": self._today(), "manual": True}), encoding="utf-8")
+        self._log_event("manual_stop")
+
+    def set_daily_loss_limit(self, value: float) -> dict:
+        value = float(value)
+        if not 1000 <= value <= 1_000_000:
+            raise ValueError("Daily loss limit must be between ₹1,000 and ₹10,00,000")
+        old = self._risk["max_daily_loss_inr"]
+        self._risk["max_daily_loss_inr"] = value
+        OVERRIDE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        OVERRIDE_FILE.write_text(json.dumps({"max_daily_loss_inr": value, "set_at": datetime.now().isoformat(timespec="seconds")}), encoding="utf-8")
+        self._log_event("limit_changed", old=old, new=value)
+        daily = self._get_daily_pnl()
+        if self._lock_active() and daily > -value:
+            LOCK_FILE.unlink(missing_ok=True)
+            self._log_event("lock_released", daily=round(daily, 2), limit=value)
+        return {"limit": value, "previous": old, "daily_pnl": daily, "lock_active": self._lock_active()}
+
+    def can_trade(self) -> dict:
+        """
+        Master check: should you be trading right now?
+        Returns {"allowed": bool, "reason": str, "checks": [...]}
+        """
+        checks = []
+        blocked = False
+        reason = ""
+
+        # 1. Daily loss limit (realised + unrealised). Once hit, new entries stay locked for the day.
+        daily = self._get_daily_pnl()
+        max_daily = self._risk["max_daily_loss_inr"]
+        loss_hit = daily <= -max_daily
+        if loss_hit:
+            self._engage_lock(daily, max_daily)
+        locked = self._lock_active()
+        if loss_hit or locked:
+            blocked = True
+            reason = (f"Daily loss limit reached: ₹{abs(daily):,.0f} lost (limit ₹{max_daily:,.0f}). "
+                      "New entries are locked for today. Exits are still allowed.")
+        checks.append({
+            "rule": "Daily loss limit",
+            "passed": not (loss_hit or locked),
+            "value": f"₹{daily:+,.0f}",
+            "limit": f"-₹{max_daily:,.0f}",
+        })
+
+        # 2. Daily trade count
+        daily_count = self._get_daily_trade_count()
+        max_trades = self._risk["max_trades_per_day"]
+        if daily_count >= max_trades:
+            blocked = True
+            reason = reason or f"Max daily trades reached: {daily_count}/{max_trades}"
+        checks.append({
+            "rule": "Max trades per day",
+            "passed": daily_count < max_trades,
+            "value": str(daily_count),
+            "limit": str(max_trades),
+        })
+
+        # 3. Weekly loss limit
+        weekly = self._get_weekly_pnl()
+        max_weekly = self._risk["max_weekly_loss_inr"]
+        if weekly <= -max_weekly:
+            blocked = True
+            reason = reason or f"Weekly loss limit hit: ₹{abs(weekly):,.0f}"
+        checks.append({
+            "rule": "Weekly loss limit",
+            "passed": weekly > -max_weekly,
+            "value": f"₹{weekly:+,.0f}",
+            "limit": f"-₹{max_weekly:,.0f}",
+        })
+
+        # 4. Monthly loss limit
+        monthly = self._get_monthly_pnl()
+        max_monthly = self._risk["max_monthly_loss_inr"]
+        if monthly <= -max_monthly:
+            blocked = True
+            reason = reason or f"Monthly loss limit hit: ₹{abs(monthly):,.0f}"
+        checks.append({
+            "rule": "Monthly loss limit",
+            "passed": monthly > -max_monthly,
+            "value": f"₹{monthly:+,.0f}",
+            "limit": f"-₹{max_monthly:,.0f}",
+        })
+
+        # 5. Open positions
+        open_pos = self._get_open_positions_count()
+        max_pos = self._risk["max_open_positions"]
+        if open_pos >= max_pos:
+            blocked = True
+            reason = reason or f"Max open positions reached: {open_pos}/{max_pos}"
+        checks.append({
+            "rule": "Max open positions",
+            "passed": open_pos < max_pos,
+            "value": str(open_pos),
+            "limit": str(max_pos),
+        })
+
+        # 6. Drawdown circuit breakers
+        dd = self._get_drawdown_pct()
+        if dd >= 20:
+            blocked = True
+            reason = reason or f"20% drawdown circuit breaker: {dd:.1f}% drawdown"
+        elif dd >= 15:
+            checks.append({
+                "rule": "15% drawdown — half size",
+                "passed": True,
+                "value": f"{dd:.1f}%",
+                "limit": "15%",
+                "warning": "Position sizes should be halved",
+            })
+        elif dd >= 10:
+            checks.append({
+                "rule": "10% drawdown — 3-day pause",
+                "passed": True,
+                "value": f"{dd:.1f}%",
+                "limit": "10%",
+                "warning": "Consider a 3-day trading pause",
+            })
+
+        # 7. Market hours check
+        now = datetime.now()
+        if now.weekday() >= 5:
+            blocked = True
+            reason = reason or "Markets are closed (weekend)"
+        elif now.hour < 9 or (now.hour == 9 and now.minute < 15):
+            blocked = True
+            reason = reason or "Markets not yet open"
+        elif now.hour >= 15 and now.minute >= 30:
+            blocked = True
+            reason = reason or "Markets are closed for the day"
+        elif now.hour < 11:
+            checks.append({
+                "rule": "No first-hour trades",
+                "passed": False,
+                "value": now.strftime("%H:%M"),
+                "limit": "11:00",
+                "warning": "Trading plan says wait until 11:00 AM",
+            })
+
+        return {
+            "allowed": not blocked,
+            "reason": reason if blocked else "All checks passed",
+            "checks": checks,
+            "risk_state": {
+                "daily_pnl": daily,
+                "weekly_pnl": weekly,
+                "monthly_pnl": monthly,
+                "open_positions": open_pos,
+                "drawdown_pct": dd,
+                "daily_trades": daily_count,
+            },
+        }
+
+    # ── Validate Specific Trade ──────────────────────────────────
+
+    def validate_trade(
+        self,
+        strategy: str,
+        risk_inr: float,
+        lots: int,
+        margin_required: float = 0,
+        direction: str = "neutral",
+    ) -> dict:
+        """
+        Validate a specific trade against risk rules.
+        Returns {"valid": bool, "issues": [...]}
+        """
+        issues = []
+
+        # Per-trade risk limit
+        max_risk_inr = self._risk["max_risk_per_trade_inr"]
+        max_risk_pct = self._risk["max_risk_per_trade_pct"]
+        risk_pct = (risk_inr / self._capital) * 100
+
+        if risk_inr > max_risk_inr:
+            issues.append(
+                f"Risk ₹{risk_inr:,.0f} exceeds per-trade limit ₹{max_risk_inr:,.0f}"
+            )
+        if risk_pct > max_risk_pct:
+            issues.append(
+                f"Risk {risk_pct:.1f}% exceeds {max_risk_pct}% per-trade limit"
+            )
+
+        # Lot limit
+        max_lots = self._risk["max_lots_per_position"]
+        if lots > max_lots:
+            issues.append(f"Lots ({lots}) exceed max ({max_lots})")
+
+        # Capital in use
+        if margin_required > 0:
+            current_margin = self._get_total_margin_used()
+            projected = current_margin + margin_required
+            max_capital_pct = self._risk["max_capital_in_use_pct"]
+            projected_pct = (projected / self._capital) * 100
+            if projected_pct > max_capital_pct:
+                issues.append(
+                    f"Margin usage would be {projected_pct:.0f}% "
+                    f"(limit: {max_capital_pct}%)"
+                )
+
+        # Direction correlation
+        if direction != "neutral":
+            same_dir = self._count_same_direction(direction)
+            max_same = self._risk["max_same_direction_positions"]
+            if same_dir >= max_same:
+                issues.append(
+                    f"Already {same_dir} {direction} positions "
+                    f"(max: {max_same})"
+                )
+
+        # Drawdown-based size adjustment
+        dd = self._get_drawdown_pct()
+        size_warning = ""
+        if dd >= 15:
+            size_warning = "15%+ drawdown — position size should be halved"
+        elif dd >= 10:
+            size_warning = "10%+ drawdown — consider reducing size"
+
+        return {
+            "valid": len(issues) == 0,
+            "issues": issues,
+            "risk_per_trade_inr": risk_inr,
+            "risk_per_trade_pct": risk_pct,
+            "size_warning": size_warning,
+        }
+
+    # ── Entry Checklist ──────────────────────────────────────────
+
+    def run_checklist(
+        self,
+        regime: str,
+        strategy: str,
+        vix: float,
+        risk_inr: float,
+        time_now: datetime | None = None,
+        upcoming_events: list[str] | None = None,
+        bid_ask_spread_pct: float = 0,
+    ) -> dict:
+        """
+        Run the full entry checklist from the trading plan.
+        Returns {"passed": bool, "items": [...], "blocked_reason": str}
+        """
+        now = time_now or datetime.now()
+        events = upcoming_events or []
+        items = []
+
+        # 1. Checked VIX / regime
+        items.append({
+            "rule": "Checked India VIX and determined regime",
+            "passed": bool(regime),
+            "detail": f"VIX: {vix:.2f}, Regime: {regime}",
+        })
+
+        # 2. Strategy from playbook
+        valid_strategies = [s.value for s in __import__('core.models', fromlist=['StrategyName']).StrategyName]
+        in_playbook = strategy in valid_strategies
+        items.append({
+            "rule": "Strategy from playbook (not gut feeling)",
+            "passed": in_playbook,
+            "detail": f"Strategy: {strategy}",
+        })
+
+        # 3. Risk < 2%
+        risk_pct = (risk_inr / self._capital) * 100
+        items.append({
+            "rule": "Risk per trade < 2% of capital",
+            "passed": risk_pct <= self._risk["max_risk_per_trade_pct"],
+            "detail": f"Risk: {risk_pct:.1f}% (₹{risk_inr:,.0f})",
+        })
+
+        # 4. No major events
+        has_events = len(events) > 0
+        items.append({
+            "rule": "No major event in next 2 trading days",
+            "passed": not has_events,
+            "detail": f"Events: {', '.join(events)}" if events else "No events",
+        })
+
+        # 5. Not at max positions
+        can = self.can_trade()
+        items.append({
+            "rule": "Not at max open positions",
+            "passed": can["risk_state"]["open_positions"] < self._risk["max_open_positions"],
+            "detail": f"Open: {can['risk_state']['open_positions']}/{self._risk['max_open_positions']}",
+        })
+
+        # 6. Not at loss limits
+        items.append({
+            "rule": "Not at daily/weekly/monthly loss limit",
+            "passed": can["allowed"] or "loss limit" not in can.get("reason", ""),
+            "detail": f"Daily: ₹{can['risk_state']['daily_pnl']:+,.0f}",
+        })
+
+        # 7. After 11 AM
+        after_11 = now.hour >= 11
+        items.append({
+            "rule": "Entry after 11:00 AM IST",
+            "passed": after_11,
+            "detail": f"Current time: {now.strftime('%H:%M')}",
+        })
+
+        # 8. Bid-ask spread
+        spread_ok = bid_ask_spread_pct < 2.0
+        items.append({
+            "rule": "Bid-ask spread < 2%",
+            "passed": spread_ok,
+            "detail": f"Spread: {bid_ask_spread_pct:.1f}%",
+        })
+
+        all_passed = all(item["passed"] for item in items)
+        blocked = ""
+        if not all_passed:
+            failed = [i["rule"] for i in items if not i["passed"]]
+            blocked = f"Failed: {', '.join(failed)}"
+
+        return {
+            "passed": all_passed,
+            "items": items,
+            "blocked_reason": blocked,
+        }
+
+    # ── Position Size Calculator ─────────────────────────────────
+
+    def calculate_position_size(
+        self,
+        premium_per_lot: float,
+        lot_size: int,
+        strategy: str,
+        vix: float,
+    ) -> dict:
+        """
+        Calculate how many lots to trade based on risk rules.
+        """
+        max_risk = min(
+            self._risk["max_risk_per_trade_inr"],
+            self._capital * self._risk["max_risk_per_trade_pct"] / 100,
+        )
+
+        # Regime-based size multiplier
+        regime_mult = 1.0
+        regimes = self._config["regimes"]
+        if vix < regimes["low_volatility"]["india_vix_range"][1]:
+            regime_mult = regimes["low_volatility"]["position_size_multiplier"]
+        elif vix < regimes["normal_volatility"]["india_vix_range"][1]:
+            regime_mult = regimes["normal_volatility"]["position_size_multiplier"]
+        elif vix < regimes["high_volatility"]["india_vix_range"][1]:
+            regime_mult = regimes["high_volatility"]["position_size_multiplier"]
+        else:
+            regime_mult = regimes["extreme_volatility"]["position_size_multiplier"]
+
+        # Drawdown-based adjustment
+        dd = self._get_drawdown_pct()
+        dd_mult = 1.0
+        if dd >= 15:
+            dd_mult = 0.5
+        elif dd >= 10:
+            dd_mult = 0.75
+
+        adjusted_max_risk = max_risk * regime_mult * dd_mult
+        risk_per_lot = premium_per_lot * lot_size  # For sold options
+
+        if risk_per_lot <= 0:
+            return {"lots": 1, "risk_inr": 0, "detail": "Cannot calculate"}
+
+        lots = int(adjusted_max_risk / risk_per_lot)
+        lots = max(1, min(lots, self._risk["max_lots_per_position"]))
+
+        return {
+            "lots": lots,
+            "risk_inr": lots * risk_per_lot,
+            "risk_pct": (lots * risk_per_lot / self._capital) * 100,
+            "max_risk_allowed": adjusted_max_risk,
+            "regime_multiplier": regime_mult,
+            "drawdown_multiplier": dd_mult,
+        }
+
+    # ── Database Helpers ─────────────────────────────────────────
+
+    def _get_daily_pnl(self) -> float:
+        if self.live_pnl_provider:
+            try:
+                live = self.live_pnl_provider()
+                if live is not None:
+                    return float(live)
+            except Exception as e:
+                logger.warning(f"Live P&L unavailable, using journal: {e}")
+        today = datetime.now().strftime("%Y-%m-%d")
+        conn = db_connect(DB_PATH)
+        row = conn.execute(
+            "SELECT COALESCE(SUM(pnl_net), 0) FROM trades WHERE trade_date = ?",
+            (today,),
+        ).fetchone()
+        conn.close()
+        return row[0] if row else 0
+
+    def _get_daily_trade_count(self) -> int:
+        today = datetime.now().strftime("%Y-%m-%d")
+        conn = db_connect(DB_PATH)
+        row = conn.execute(
+            "SELECT COUNT(*) FROM trades WHERE trade_date = ?",
+            (today,),
+        ).fetchone()
+        conn.close()
+        return row[0] if row else 0
+
+    def _get_weekly_pnl(self) -> float:
+        monday = (datetime.now() - timedelta(days=datetime.now().weekday())).strftime("%Y-%m-%d")
+        conn = db_connect(DB_PATH)
+        row = conn.execute(
+            "SELECT COALESCE(SUM(pnl_net), 0) FROM trades WHERE trade_date >= ?",
+            (monday,),
+        ).fetchone()
+        conn.close()
+        return row[0] if row else 0
+
+    def _get_monthly_pnl(self) -> float:
+        first = datetime.now().replace(day=1).strftime("%Y-%m-%d")
+        conn = db_connect(DB_PATH)
+        row = conn.execute(
+            "SELECT COALESCE(SUM(pnl_net), 0) FROM trades WHERE trade_date >= ?",
+            (first,),
+        ).fetchone()
+        conn.close()
+        return row[0] if row else 0
+
+    def _get_open_positions_count(self) -> int:
+        conn = db_connect(DB_PATH)
+        row = conn.execute(
+            "SELECT COUNT(*) FROM trades WHERE status = 'entered'",
+        ).fetchone()
+        conn.close()
+        return row[0] if row else 0
+
+    def _get_total_margin_used(self) -> float:
+        conn = db_connect(DB_PATH)
+        row = conn.execute(
+            "SELECT COALESCE(SUM(margin_used), 0) FROM trades WHERE status = 'entered'",
+        ).fetchone()
+        conn.close()
+        return row[0] if row else 0
+
+    def _count_same_direction(self, direction: str) -> int:
+        conn = db_connect(DB_PATH)
+        row = conn.execute(
+            "SELECT COUNT(*) FROM trades WHERE status = 'entered' AND direction = ?",
+            (direction,),
+        ).fetchone()
+        conn.close()
+        return row[0] if row else 0
+
+    def _get_drawdown_pct(self) -> float:
+        """Calculate current drawdown from peak."""
+        conn = db_connect(DB_PATH)
+        rows = conn.execute(
+            "SELECT pnl_net FROM trades WHERE status = 'exited' ORDER BY exit_ts"
+        ).fetchall()
+        conn.close()
+
+        if not rows:
+            return 0
+
+        cumulative = 0.0
+        peak = 0.0
+        max_dd = 0.0
+
+        for (pnl,) in rows:
+            cumulative += pnl
+            if cumulative > peak:
+                peak = cumulative
+            dd = peak - cumulative
+            if dd > max_dd:
+                max_dd = dd
+
+        return (max_dd / self._capital) * 100 if self._capital > 0 else 0
+
+    def get_risk_state(self) -> dict:
+        """Full risk state summary."""
+        return {
+            "daily_pnl": self._get_daily_pnl(),
+            "daily_trades": self._get_daily_trade_count(),
+            "weekly_pnl": self._get_weekly_pnl(),
+            "monthly_pnl": self._get_monthly_pnl(),
+            "open_positions": self._get_open_positions_count(),
+            "margin_used": self._get_total_margin_used(),
+            "drawdown_pct": self._get_drawdown_pct(),
+            "capital": self._capital,
+        }

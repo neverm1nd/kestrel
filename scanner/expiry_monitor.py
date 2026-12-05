@@ -37,8 +37,15 @@ def _price(leg: dict) -> float:
 
 
 def open_expiry_positions(order_mgr, today_iso: str) -> list[dict]:
+    """Placed expiry-day trades. Trades on a trailing stop are left to it: one manager per position."""
+    try:
+        from scanner import trail_stop
+        trailed = set(trail_stop.load())
+    except Exception:
+        trailed = set()
     return [p for p in order_mgr.get_proposals(status="placed")
             if p.get("expiry") == today_iso and p.get("strategy") in EXPIRY_STRATEGIES
+            and p["proposal_id"] not in trailed
             and (p["proposal_id"], "EXITED") not in _alerted]
 
 
@@ -134,7 +141,7 @@ def tick(kite, order_mgr, notify, now=None) -> list[dict]:
                 f"P&L now ₹{d['pnl_inr']:,.0f} ({d['captured_pct']:.0f}% of credit) · "
                 f"stop at -₹{d['stop_inr']:,.0f}\n"
                 "Nothing closes until you tap Exit now.")
-        buttons = [[{"text": "Exit now (MARKET)", "callback_data": f"exitpos:{p['proposal_id']}"}],
+        buttons = [[{"text": "Exit now", "callback_data": f"exitpos:{p['proposal_id']}"}],
                    [{"text": "Keep open", "callback_data": f"keep:{p['proposal_id']}"}]]
         notify(text, buttons)
         sent.append({"proposal_id": p["proposal_id"], "action": d["action"]})
@@ -148,25 +155,12 @@ def execute_exit(kite, order_mgr, pid: str) -> str:
     p = next((x for x in order_mgr.get_proposals(status="placed") if x["proposal_id"] == pid), None)
     if p is None:
         return f"{pid} is not an open position. Nothing closed."
-    shorts = [l for l in p["legs"] if l["transaction_type"] == "SELL"]
-    longs = [l for l in p["legs"] if l["transaction_type"] == "BUY"]
-    for l in shorts:
-        res = order_mgr.place_exit_order(tradingsymbol=l["tradingsymbol"], transaction_type="BUY",
-                                         quantity=l["quantity"], order_type="MARKET",
-                                         exchange=l["exchange"], tag="STS-EXPIRY-EXIT")
-        if not res.get("success"):
-            return (f"Stopped: buy-back of {l['tradingsymbol']} failed ({res.get('error')}). "
-                    "Long legs NOT sold. Check Positions now.")
-    for l in longs:
-        res = order_mgr.place_exit_order(tradingsymbol=l["tradingsymbol"], transaction_type="SELL",
-                                         quantity=l["quantity"], order_type="MARKET",
-                                         exchange=l["exchange"], tag="STS-EXPIRY-EXIT")
-        if not res.get("success"):
-            return (f"Shorts bought back, but sell of {l['tradingsymbol']} failed "
-                    f"({res.get('error')}). Check Positions now.")
-    _alerted.add((pid, "EXITED"))
-    return (f"Exit sent for {pid}: {len(shorts)} short(s) bought back, "
-            f"{len(longs)} long(s) sold, all at MARKET. Check fills in Positions.")
+    from kite.safe_exit import close_legs
+    res = close_legs(kite, order_mgr, p["legs"], tag="STS-EXPIRY-EXIT")
+    if res["ok"]:
+        _alerted.add((pid, "EXITED"))
+        return f"Exit for {pid}: {res['message']} Check fills in Positions."
+    return f"Exit for {pid} not complete: {res['message']}"
 
 
 def keep_open(pid: str) -> str:

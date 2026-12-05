@@ -14,8 +14,10 @@ No order is ever placed without explicit user approval.
 
 from __future__ import annotations
 
+import json
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
+from pathlib import Path
 import threading
 import time
 import uuid
@@ -130,12 +132,57 @@ class OrderManager:
         om.reject_proposal(proposal_id, reason="VIX spiking")
     """
 
-    def __init__(self, kite: KiteConnect, risk_manager, trade_journal) -> None:
+    def __init__(self, kite: KiteConnect, risk_manager, trade_journal, state_file: str | Path | None = None) -> None:
         self._kite = kite
         self._risk = risk_manager
         self._journal = trade_journal
         self._proposals: dict[str, TradeProposal] = {}
         self._exec_lock = threading.Lock()  # one approval runs the risk check and placement at a time
+        self._state_file = Path(state_file) if state_file else None   # proposals survive a restart
+        self._load()
+
+    # ── Persistence ─────────────────────────────────────────────
+
+    KEEP_OPEN_DAYS = 45          # placed trades are kept this long (covers monthly expiries)
+    KEEP_OTHER_HOURS = 24
+
+    def _save(self) -> None:
+        if not self._state_file:
+            return
+        try:
+            now = datetime.now()
+            keep = {}
+            for pid, p in self._proposals.items():
+                age = now - datetime.fromisoformat(p.timestamp) if p.timestamp else timedelta(0)
+                live = p.status in (OrderStatus.PLACED, OrderStatus.PARTIAL)
+                if age <= (timedelta(days=self.KEEP_OPEN_DAYS) if live else timedelta(hours=self.KEEP_OTHER_HOURS)):
+                    keep[pid] = p.to_dict()
+            self._state_file.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self._state_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps(keep, default=str), encoding="utf-8")
+            tmp.replace(self._state_file)
+        except Exception as e:
+            logger.warning(f"Could not save proposals: {e}")
+
+    def _load(self) -> None:
+        if not self._state_file or not self._state_file.exists():
+            return
+        try:
+            raw = json.loads(self._state_file.read_text(encoding="utf-8"))
+            leg_fields = set(OrderLeg.__dataclass_fields__)
+            prop_fields = set(TradeProposal.__dataclass_fields__)
+            for pid, d in raw.items():
+                legs = [OrderLeg(**{k: v for k, v in l.items() if k in leg_fields}) for l in d.get("legs", [])]
+                p = TradeProposal(**{k: v for k, v in d.items() if k in prop_fields and k not in ("legs", "status")})
+                p.legs = legs
+                p.status = OrderStatus(d.get("status", "pending"))
+                if p.status in (OrderStatus.PLACING, OrderStatus.APPROVED):
+                    p.status = OrderStatus.PARTIAL       # interrupted mid-placement: treat as open, check Kite
+                    p.error = (p.error + " | " if p.error else "") + "Kestrel restarted during placement"
+                self._proposals[pid] = p
+            logger.info(f"Loaded {len(self._proposals)} saved proposal(s)")
+        except Exception as e:
+            logger.warning(f"Could not load saved proposals: {e}")
 
     def create_proposal(
         self,
@@ -247,6 +294,7 @@ class OrderManager:
                 logger.info(f"Proposal {proposal_id} {warn}")
 
         self._proposals[proposal_id] = proposal
+        self._save()
         logger.info(
             f"Proposal {proposal_id}: {strategy} on {underlying} "
             f"({num_lots} lots, risk ₹{max_risk:,.0f})"
@@ -265,7 +313,10 @@ class OrderManager:
 
     def execute_proposal(self, proposal_id: str, emotion: str = "calm") -> dict:
         with self._exec_lock:
-            return self._execute_locked(proposal_id, emotion)
+            try:
+                return self._execute_locked(proposal_id, emotion)
+            finally:
+                self._save()
 
     # ── Safe multi-leg placement ─────────────────────────────────
 
@@ -336,26 +387,42 @@ class OrderManager:
             time.sleep(1)
         return status
 
+    def _settle(self, leg) -> None:
+        """After an order ends (or is cancelled), record what actually filled: quantity and average price."""
+        try:
+            hist = self._kite.order_history(leg.order_id) or []
+            last = hist[-1] if hist else {}
+            if last.get("status") == "COMPLETE":
+                leg.filled_quantity = int(last.get("filled_quantity") or leg.quantity)
+            else:
+                leg.filled_quantity = int(last.get("filled_quantity") or 0)
+            leg.average_price = float(last.get("average_price") or 0) or leg.average_price
+        except Exception as e:
+            logger.warning(f"Could not read fills for {leg.order_id}: {e}")
+            if leg.kite_status == "COMPLETE":
+                leg.filled_quantity = leg.quantity
+
     def _cancel_quiet(self, order_id: str) -> None:
         try:
             self._kite.cancel_order(variety=self._kite.VARIETY_REGULAR, order_id=order_id)
         except Exception as e:
             logger.warning(f"Cancel failed for {order_id}: {e}")
 
-    def _unwind(self, legs) -> None:
-        """Close any buy legs that already filled, at market, when the spread can't be completed."""
-        for leg in legs:
-            if leg.kite_status != "COMPLETE":
-                continue
-            try:
-                self._kite.place_order(
-                    variety=self._kite.VARIETY_REGULAR, exchange=leg.exchange,
-                    tradingsymbol=leg.tradingsymbol, transaction_type="SELL",
-                    quantity=leg.quantity, order_type="MARKET", product=leg.product, tag="UNWIND",
-                )
-                logger.error(f"UNWIND: sold {leg.quantity} {leg.tradingsymbol} at market")
-            except Exception as e:
-                logger.error(f"UNWIND FAILED for {leg.tradingsymbol}: {e}. Close it manually.")
+    def _unwind(self, legs) -> str:
+        """
+        The spread could not be completed: close everything that filled, including partial fills, shorts
+        bought back first (confirmed) and then longs sold. Exact filled quantities, not net positions,
+        because Kite's positions may not show a fill from a second ago.
+        """
+        from kite.safe_exit import close_legs
+        filled = [{"tradingsymbol": l.tradingsymbol, "exchange": l.exchange,
+                   "transaction_type": l.transaction_type, "quantity": l.filled_quantity}
+                  for l in legs if l.filled_quantity > 0]
+        if not filled:
+            return "nothing had filled"
+        res = close_legs(self._kite, self, filled, tag="UNWIND", use_net=False)
+        (logger.warning if res["ok"] else logger.error)(f"UNWIND: {res['message']}")
+        return res["message"]
 
     def _place_legs_safely(self, proposal, placed: list, failed: list) -> None:
         """
@@ -369,33 +436,23 @@ class OrderManager:
             placed.append({"tradingsymbol": leg.tradingsymbol, "order_id": leg.order_id,
                            "type": leg.transaction_type, "quantity": leg.quantity, "price": leg.price})
 
-        for leg in buys:
-            if not self._place_one(leg):
-                failed.append({"tradingsymbol": leg.tradingsymbol,
-                               "error": f"Kite rejected the buy leg ({getattr(leg, 'kite_error', 'no reason given')}); no sells placed"})
-                return
-            status = self._wait_filled(leg.order_id)
-            leg.kite_status = status
-            if status != "COMPLETE":
-                self._cancel_quiet(leg.order_id)
-                failed.append({"tradingsymbol": leg.tradingsymbol,
-                               "error": f"buy leg {status}, no sells placed"})
-                return
-            record(leg)
+        def fail(leg, why):
+            note = self._unwind(proposal.legs)
+            failed.append({"tradingsymbol": leg.tradingsymbol, "error": f"{why}; unwind: {note}"})
 
-        for leg in sells:
+        for leg in buys + sells:
+            what = "buy" if leg.transaction_type == "BUY" else "sell"
             if not self._place_one(leg):
-                failed.append({"tradingsymbol": leg.tradingsymbol,
-                               "error": f"Kite rejected the sell leg ({getattr(leg, 'kite_error', 'no reason given')}); buys unwound"})
-                self._unwind(buys)
+                fail(leg, f"Kite rejected the {what} leg ({getattr(leg, 'kite_error', 'no reason given')})")
                 return
             status = self._wait_filled(leg.order_id)
-            leg.kite_status = status
             if status != "COMPLETE":
                 self._cancel_quiet(leg.order_id)
-                failed.append({"tradingsymbol": leg.tradingsymbol,
-                               "error": f"sell leg {status}, buys unwound"})
-                self._unwind(buys)
+                status = self._wait_filled(leg.order_id, timeout=5)   # settle: cancelled, or filled meanwhile
+            leg.kite_status = status
+            self._settle(leg)
+            if status != "COMPLETE":
+                fail(leg, f"{what} leg {status}" + (f" ({leg.filled_quantity} filled)" if leg.filled_quantity else ""))
                 return
             record(leg)
 
@@ -468,8 +525,11 @@ class OrderManager:
             if proposal.max_profit_inr and proposal.max_risk_inr:
                 entry.risk_reward_ratio = proposal.max_profit_inr / proposal.max_risk_inr
 
-            trade_id = self._journal.log_trade(entry)
-            proposal.journal_trade_id = trade_id
+            try:
+                proposal.journal_trade_id = self._journal.log_trade(entry)
+            except Exception as e:      # orders are live: never let the journal hide that
+                logger.error(f"Journal write failed for {proposal_id}: {e}")
+                proposal.error = (proposal.error + " | " if proposal.error else "") + f"journal not written: {e}"
 
         return {
             # success only when at least one order reached Kite
@@ -490,6 +550,7 @@ class OrderManager:
 
         proposal.status = OrderStatus.REJECTED
         proposal.error = reason or "User rejected"
+        self._save()
         logger.info(f"Proposal {proposal_id} rejected: {reason}")
         return {"success": True, "proposal_id": proposal_id, "status": "rejected"}
 
@@ -516,6 +577,7 @@ class OrderManager:
 
         if cancelled:
             proposal.status = OrderStatus.CANCELLED
+            self._save()
             # Update journal
             if proposal.journal_trade_id:
                 self._journal.update_trade(

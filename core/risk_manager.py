@@ -61,24 +61,11 @@ class RiskManager:
     def _init_db(self) -> None:
         """Ensure journal DB and tables exist."""
         DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+        # One schema for trades: the journal's. (A separate, shorter table here used to win the race at
+        # startup and made every journal insert fail.)
+        from core.trade_journal import TradeJournal
+        TradeJournal(str(DB_PATH))
         conn = db_connect(DB_PATH)
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS trades (
-                id TEXT PRIMARY KEY,
-                trade_date TEXT,
-                underlying TEXT,
-                strategy TEXT,
-                direction TEXT,
-                status TEXT,
-                pnl_net REAL DEFAULT 0,
-                max_risk REAL DEFAULT 0,
-                margin_used REAL DEFAULT 0,
-                followed_plan INTEGER DEFAULT 1,
-                entry_ts TEXT,
-                exit_ts TEXT,
-                data TEXT  -- Full TradeEntry as JSON
-            )
-        """)
         conn.execute("""
             CREATE TABLE IF NOT EXISTS daily_pnl (
                 date TEXT PRIMARY KEY,
@@ -122,6 +109,11 @@ class RiskManager:
         LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
         LOCK_FILE.write_text(json.dumps({"date": self._today(), "manual": True}), encoding="utf-8")
         self._log_event("manual_stop")
+
+    def _entry_after(self) -> str:
+        """Earliest entry time from the trading plan (risk.entry_after, "HH:MM"), default 11:00."""
+        v = str(self._risk.get("entry_after") or "11:00").strip()
+        return v if len(v) == 5 and v[2] == ":" else "11:00"
 
     def set_daily_loss_limit(self, value: float) -> dict:
         value = float(value)
@@ -250,13 +242,13 @@ class RiskManager:
         elif now.hour >= 15 and now.minute >= 30:
             blocked = True
             reason = reason or "Markets are closed for the day"
-        elif now.hour < 11:
+        elif now.strftime("%H:%M") < self._entry_after():
             checks.append({
-                "rule": "No first-hour trades",
+                "rule": "No early entries",
                 "passed": False,
                 "value": now.strftime("%H:%M"),
-                "limit": "11:00",
-                "warning": "Trading plan says wait until 11:00 AM",
+                "limit": self._entry_after(),
+                "warning": f"Trading plan says wait until {self._entry_after()}",
             })
 
         return {
@@ -413,10 +405,10 @@ class RiskManager:
             "detail": f"Daily: ₹{can['risk_state']['daily_pnl']:+,.0f}",
         })
 
-        # 7. After 11 AM
-        after_11 = now.hour >= 11
+        # 7. After the plan's entry time
+        after_11 = now.strftime("%H:%M") >= self._entry_after()
         items.append({
-            "rule": "Entry after 11:00 AM IST",
+            "rule": f"Entry after {self._entry_after()} IST",
             "passed": after_11,
             "detail": f"Current time: {now.strftime('%H:%M')}",
         })
@@ -519,36 +511,36 @@ class RiskManager:
         today = datetime.now().strftime("%Y-%m-%d")
         conn = db_connect(DB_PATH)
         row = conn.execute(
-            "SELECT COUNT(*) FROM trades WHERE trade_date = ?",
+            "SELECT COUNT(*) FROM trades WHERE trade_date = ? AND status NOT IN ('cancelled', 'planned')",
             (today,),
         ).fetchone()
         conn.close()
         return row[0] if row else 0
 
-    def _get_weekly_pnl(self) -> float:
-        monday = (datetime.now() - timedelta(days=datetime.now().weekday())).strftime("%Y-%m-%d")
+    def _closed_pnl_between(self, start: str, end: str) -> float:
+        """Journal P&L of trades closed on days in [start, end)."""
         conn = db_connect(DB_PATH)
         row = conn.execute(
-            "SELECT COALESCE(SUM(pnl_net), 0) FROM trades WHERE trade_date >= ?",
-            (monday,),
+            "SELECT COALESCE(SUM(pnl_net), 0) FROM trades WHERE status IN ('exited', 'expired') "
+            "AND substr(exit_ts, 1, 10) >= ? AND substr(exit_ts, 1, 10) < ?",
+            (start, end),
         ).fetchone()
         conn.close()
-        return row[0] if row else 0
+        return float(row[0] or 0) if row else 0.0
+
+    def _get_weekly_pnl(self) -> float:
+        """Trades closed earlier this week (by exit date) plus today's P&L (Kite's, when connected)."""
+        monday = (datetime.now() - timedelta(days=datetime.now().weekday())).strftime("%Y-%m-%d")
+        return self._closed_pnl_between(monday, self._today()) + self._get_daily_pnl()
 
     def _get_monthly_pnl(self) -> float:
         first = datetime.now().replace(day=1).strftime("%Y-%m-%d")
-        conn = db_connect(DB_PATH)
-        row = conn.execute(
-            "SELECT COALESCE(SUM(pnl_net), 0) FROM trades WHERE trade_date >= ?",
-            (first,),
-        ).fetchone()
-        conn.close()
-        return row[0] if row else 0
+        return self._closed_pnl_between(first, self._today()) + self._get_daily_pnl()
 
     def _get_open_positions_count(self) -> int:
         conn = db_connect(DB_PATH)
         row = conn.execute(
-            "SELECT COUNT(*) FROM trades WHERE status = 'entered'",
+            "SELECT COUNT(*) FROM trades WHERE status IN ('entered', 'partial')",
         ).fetchone()
         conn.close()
         return row[0] if row else 0
@@ -556,7 +548,7 @@ class RiskManager:
     def _get_total_margin_used(self) -> float:
         conn = db_connect(DB_PATH)
         row = conn.execute(
-            "SELECT COALESCE(SUM(margin_used), 0) FROM trades WHERE status = 'entered'",
+            "SELECT COALESCE(SUM(margin_used), 0) FROM trades WHERE status IN ('entered', 'partial')",
         ).fetchone()
         conn.close()
         return row[0] if row else 0
@@ -564,17 +556,18 @@ class RiskManager:
     def _count_same_direction(self, direction: str) -> int:
         conn = db_connect(DB_PATH)
         row = conn.execute(
-            "SELECT COUNT(*) FROM trades WHERE status = 'entered' AND direction = ?",
+            "SELECT COUNT(*) FROM trades WHERE status IN ('entered', 'partial') AND direction = ?",
             (direction,),
         ).fetchone()
         conn.close()
         return row[0] if row else 0
 
     def _get_drawdown_pct(self) -> float:
-        """Calculate current drawdown from peak."""
+        """Current drawdown: how far closed-trade equity is below its best level so far (not the worst
+        drawdown ever, which would block trading for good after one bad patch)."""
         conn = db_connect(DB_PATH)
         rows = conn.execute(
-            "SELECT pnl_net FROM trades WHERE status = 'exited' ORDER BY exit_ts"
+            "SELECT pnl_net FROM trades WHERE status IN ('exited', 'expired') ORDER BY exit_ts"
         ).fetchall()
         conn.close()
 
@@ -583,17 +576,10 @@ class RiskManager:
 
         cumulative = 0.0
         peak = 0.0
-        max_dd = 0.0
-
         for (pnl,) in rows:
-            cumulative += pnl
-            if cumulative > peak:
-                peak = cumulative
-            dd = peak - cumulative
-            if dd > max_dd:
-                max_dd = dd
-
-        return (max_dd / self._capital) * 100 if self._capital > 0 else 0
+            cumulative += pnl or 0
+            peak = max(peak, cumulative)
+        return ((peak - cumulative) / self._capital) * 100 if self._capital > 0 else 0
 
     def get_risk_state(self) -> dict:
         """Full risk state summary."""

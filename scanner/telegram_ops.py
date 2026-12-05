@@ -1,7 +1,9 @@
 """
 Telegram link for Kestrel. Sends updates and trade proposals with Approve /
 Reject buttons. Orders go out only after you tap Approve, and only for your
-chat ID. Commands: /health /status /positions /stop /help. Unlocking stays on the dashboard.
+chat ID. At 9:30 on trading days it sends the morning picks (scanner/morning_picks.py);
+approved picks are then trailed by scanner/trail_stop.py.
+Commands: /health /status /positions /picks /trail /stop /help. Unlocking stays on the dashboard.
 """
 from __future__ import annotations
 
@@ -116,17 +118,18 @@ class _Bot:
 _bot: _Bot | None = None
 _pending: deque = deque(maxlen=50)  # (time, text) of messages Telegram could not send
 _created: dict[str, float] = {}          # proposal_id -> time created
+_ttl: dict[str, int] = {}                # proposal_id -> approval window, if not PROPOSAL_TTL_SEC
 _last_engine: dict[str, float] = {}      # underlying -> last proposal time
 _sent_today: set[str] = set()            # one-off alerts per day
-_ctx = {"kite": None, "order_mgr": None, "risk": None}
+_ctx = {"kite": None, "order_mgr": None, "risk": None, "journal": None}
 
 
 def configured() -> bool:
     return bool(os.getenv("TELEGRAM_BOT_TOKEN") and os.getenv("TELEGRAM_CHAT_ID"))
 
 
-def configure(kite_getter, order_mgr_getter, risk) -> None:
-    _ctx.update(kite=kite_getter, order_mgr=order_mgr_getter, risk=risk)
+def configure(kite_getter, order_mgr_getter, risk, journal=None) -> None:
+    _ctx.update(kite=kite_getter, order_mgr=order_mgr_getter, risk=risk, journal=journal)
 
 
 def _kite():
@@ -157,7 +160,9 @@ def _positions_text() -> str:
     open_pos = [p for p in pos if p.get("quantity")]
     if not open_pos:
         return "No open positions."
-    lines = [f"{p['tradingsymbol']} qty {p['quantity']} · P&L {_money(p.get('pnl'))}" for p in open_pos]
+    from scanner.position_risk import day_pnl
+    lines = [f"{p['tradingsymbol']} qty {p['quantity']} · today {_money(day_pnl(p))} · since entry {_money(p.get('pnl'))}"
+             for p in open_pos]
     return "\n".join(lines)
 
 
@@ -184,16 +189,32 @@ TEST_BUTTONS = [
 ]
 
 
+def _in_background(fn, ack: str) -> str:
+    """Exits can take a minute (each buy-back is confirmed before longs are sold): run them off the
+    Telegram poll thread and send the result when done."""
+    def run():
+        try:
+            msg = fn()
+        except Exception as e:
+            msg = f"Exit failed with an error: {e}. Check Kite now."
+        if _bot:
+            _bot.send(msg)
+    threading.Thread(target=run, daemon=True).start()
+    return ack
+
+
 def _on_callback(action: str, arg: str) -> str:
     if action == "test":
         return "Test only. Nothing was placed. Real proposals arrive with the same buttons."
     order_mgr = _ctx["order_mgr"]() if callable(_ctx["order_mgr"]) else _ctx["order_mgr"]
     if action == "exitpos":
         from scanner import expiry_monitor
-        return expiry_monitor.execute_exit(_kite(), order_mgr, arg)
+        return _in_background(lambda: expiry_monitor.execute_exit(_kite(), order_mgr, arg),
+                              f"Closing {arg} now: shorts first, each confirmed. The result follows.")
     if action == "flatten":
         from scanner import portfolio_watch
-        return portfolio_watch.flatten_now(_kite(), order_mgr)
+        return _in_background(lambda: portfolio_watch.flatten_now(_kite(), order_mgr),
+                              "Flattening now: shorts first, each confirmed. The result follows.")
     if action == "cancelflat":
         from scanner import portfolio_watch
         return portfolio_watch.cancel_auto_flatten()
@@ -205,36 +226,17 @@ def _on_callback(action: str, arg: str) -> str:
             order_mgr.reject_proposal(arg, "Rejected via Telegram")
         return f"Rejected {arg}. No orders placed."
     if action == "approve":
+        from scanner import approval
         pid, _, style = arg.partition(":")
-        if order_mgr is None:
-            return "Order manager not ready. Log in to Kite first."
-        created = _created.get(pid)
-        if created is None or time.time() - created > PROPOSAL_TTL_SEC:
-            return f"{pid} has expired. Nothing was placed."
-        prop = order_mgr.get_proposal(pid)
-        if prop is None:
-            return f"{pid} not found. Nothing was placed."
-        if style == "market":
-            for leg in prop.legs:
-                leg.order_type = "MARKET"
-        elif style in ("mixed", "limit"):
-            for leg in prop.legs:
-                if leg.transaction_type == "SELL":
-                    leg.order_type = "MARKET" if style == "mixed" else "LIMIT"
-        res = order_mgr.execute_proposal(pid, emotion="calm")
-        placed = len(res.get("placed") or [])
-        if res.get("status") == "placed":
-            return f"Placed {pid}: {placed} order(s) sent to Kite. Check the Trade tab and Kite for fills."
-        if res.get("status") == "partial":
-            return (f"PARTLY placed {pid}: {res.get('error', '')}. {placed} order(s) reached Kite. "
-                    "Check your positions in Kite now.")
-        return f"NOT placed {pid}: {res.get('error') or 'unknown reason'}. Kite accepted no orders, so nothing is open."
+        ttl = _ttl.get(pid) or (PROPOSAL_TTL_SEC if pid in _created else approval.DEFAULT_TTL_SEC)
+        return approval.approve(order_mgr, _kite(), pid, style or "limit", "calm", ttl)["message"]
     return "Unknown action."
 
 
 def _on_command(text: str) -> str | None:
     if text in ("/start", "/help"):
         return ("Commands: /health (is Kestrel connected to Kite), /status (today's P&L and limit), /positions, "
+                "/picks (price ideas now and send picks), /trail (trailing stops), "
                 "/stop (lock new entries for today), /test (sample proposal, no order), /help. Unlock on the dashboard.")
     if text == "/health":
         from scanner import connection_watch as cw
@@ -247,6 +249,12 @@ def _on_command(text: str) -> str | None:
         return _status_text()
     if text == "/positions":
         return _positions_text()
+    if text == "/trail":
+        from scanner import trail_stop
+        return trail_stop.status_text()
+    if text == "/picks":
+        threading.Thread(target=_run_picks, kwargs={"force": True}, daemon=True).start()
+        return "Pricing ideas now. Picks follow in a minute or two."
     if text == "/stop":
         risk = _ctx["risk"]
         if risk is None:
@@ -289,7 +297,17 @@ def _poll(bot: _Bot) -> None:
             time.sleep(5)
 
 
+def _automation(key: str, default):
+    try:
+        from scanner.trade_quality import load_plan
+        return (load_plan().get("automation") or {}).get(key, default)
+    except Exception:
+        return default
+
+
 def _engine_check(bot: _Bot) -> None:
+    if not _automation("engine_proposals", True):
+        return          # one source of proposals: the 9:30 picks (trading_plan.yaml automation)
     from scanner import trade_engine as te
     from scanner.pro_tools import _nearest_expiry
     kite, order_mgr, risk = _kite(), (_ctx["order_mgr"]() if callable(_ctx["order_mgr"]) else _ctx["order_mgr"]), _ctx["risk"]
@@ -332,6 +350,31 @@ def _engine_check(bot: _Bot) -> None:
         bot.send(_proposal_text(prop, res.get("reason", "")), buttons)
 
 
+def _run_picks(force: bool = False) -> None:
+    """Morning picks: due at 9:30-9:45 on trading days, or on /picks. Sends its own messages."""
+    from scanner import morning_picks as mp
+    om = _ctx["order_mgr"]() if callable(_ctx["order_mgr"]) else _ctx["order_mgr"]
+    kite = _kite()
+    if _bot is None:
+        return
+    if kite is None or om is None:
+        if force:
+            _bot.send("Not connected to Kite, so no picks. Log in from the dashboard first.")
+        return
+    try:
+        res = mp.run(kite, om, _bot.send, force=force)
+    except Exception as e:
+        logger.warning(f"Morning picks failed: {e}")
+        if not mp._last_run.get("sent"):
+            mp._last_run.clear()          # nothing went out: allow a retry on the next check
+        if force:
+            _bot.send(f"Picks failed: {e}")
+        return
+    for pid in res.get("sent", []):
+        _created[pid] = time.time()
+        _ttl[pid] = mp.PICK_TTL_SEC
+
+
 def _market_hours(now: datetime) -> bool:
     if now.weekday() >= 5:
         return False
@@ -349,6 +392,38 @@ def _watch(bot: _Bot) -> None:
             expiry_monitor.tick(_kite(), om, bot.send)
         except Exception as e:
             logger.warning(f"Expiry monitor: {e}")
+        try:
+            from scanner import trail_stop
+            om = _ctx["order_mgr"]() if callable(_ctx["order_mgr"]) else _ctx["order_mgr"]
+            trail_stop.tick(_kite(), om, bot.send)
+        except Exception as e:
+            logger.warning(f"Trailing stop: {e}")
+        try:
+            from scanner import morning_picks
+            now = now_ist()
+            day = today_ist().isoformat()
+            if (_automation("morning_picks", True) and now.hour == 9 and 20 <= now.minute < 30
+                    and _kite() is None and f"{day}-login" not in _sent_today
+                    and morning_picks.tq.is_trading_day(now.date())):
+                _sent_today.add(f"{day}-login")
+                bot.send("Kite is not logged in. The 9:30 picks need it: log in from the dashboard now.")
+            if morning_picks.due(now) and _automation("morning_picks", True):
+                if _kite() is None and now.minute >= 44 and f"{day}-nopicks" not in _sent_today:
+                    _sent_today.add(f"{day}-nopicks")
+                    bot.send("No picks today: Kite was not logged in by 9:45.")
+                _run_picks()
+        except Exception as e:
+            logger.warning(f"Morning picks check: {e}")
+        try:
+            from core import journal_sync
+            now = now_ist()
+            jn = _ctx.get("journal")
+            if jn is not None and _kite() is not None and now.weekday() < 5 and 9 * 60 + 15 <= now.hour * 60 + now.minute <= 16 * 60:
+                for c in journal_sync.sync(_kite(), jn, now.replace(tzinfo=None)):
+                    bot.send(f"Journal: trade {c['id']} closed, P&L "
+                             + (f"₹{c['pnl']:,.0f}." if c["known"] else "unknown: enter it from Kite."))
+        except Exception as e:
+            logger.warning(f"Journal sync: {e}")
         try:
             from scanner import portfolio_watch
             rk = _ctx["risk"]

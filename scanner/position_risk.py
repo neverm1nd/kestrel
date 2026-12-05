@@ -46,6 +46,7 @@ def position_row(pos: dict, inst: dict, spot: float | None, now) -> dict:
         "average_price": avg,
         "ltp": ltp,
         "pnl": round(pos.get("pnl") or 0.0, 2),
+        "day_pnl": round(day_pnl(pos), 2),
         "spot": spot,
         "distance_pct": round((k - spot) / spot * 100, 2) if spot else None,
         "iv": round(iv, 1) if iv else None,
@@ -53,6 +54,13 @@ def position_row(pos: dict, inst: dict, spot: float | None, now) -> dict:
         "itm_chance_pct": round(abs(delta) * 100, 1) if delta is not None else None,
         "delta_units": round(delta * qty, 1) if delta is not None else None,
     }
+
+
+def day_pnl(pos: dict) -> float:
+    """Today's P&L for one Kite position row: Kite's m2m (marked from yesterday's close for carried
+    positions). Kite's "pnl" is since entry, which would count earlier days' losses as today's."""
+    v = pos.get("m2m")
+    return float(v if v is not None else (pos.get("pnl") or 0.0))
 
 
 def summary(rows: list[dict], total_pnl: float, limit: float) -> dict:
@@ -72,9 +80,9 @@ def build_snapshot(kite, instruments: list[dict], net: list[dict], limit: float,
     rows = []
     total = 0.0
     for pos in net:
+        total += day_pnl(pos)            # closed-today rows too: their m2m is today's realised P&L
         if not pos.get("quantity"):
             continue
-        total += pos.get("pnl") or 0.0
         inst = by_symbol.get(pos["tradingsymbol"])
         if not inst or inst.get("instrument_type") not in ("CE", "PE"):
             continue

@@ -1,0 +1,65 @@
+"""
+The one approval path, used by Telegram buttons and the dashboard's Approve button alike.
+
+- A proposal older than its approval window is refused (prices move; a stale limit is a different trade).
+- Order style (limit / mixed / market) is applied, then the order manager places it safely.
+- A placed 9:30 pick gets its trailing stop. Other trades are not given per-leg stops: a stop on one leg
+  of a spread can sell the hedge and leave a naked short.
+"""
+from __future__ import annotations
+
+import logging
+from datetime import datetime
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_TTL_SEC = 900
+
+
+def age_sec(prop) -> float:
+    try:
+        return (datetime.now() - datetime.fromisoformat(prop.timestamp)).total_seconds()
+    except Exception:
+        return float("inf")
+
+
+def approve(order_mgr, kite, pid: str, style: str = "limit", emotion: str = "calm",
+            ttl_sec: float = DEFAULT_TTL_SEC) -> dict:
+    """Returns {"ok": bool, "message": str, "result": dict | None}."""
+    if order_mgr is None:
+        return {"ok": False, "message": "Order manager not ready. Log in to Kite first.", "result": None}
+    prop = order_mgr.get_proposal(pid)
+    if prop is None:
+        return {"ok": False, "message": f"{pid} not found. Nothing was placed.", "result": None}
+    if prop.status.value == "pending" and age_sec(prop) > ttl_sec:
+        order_mgr.reject_proposal(pid, f"Expired: not approved within {ttl_sec / 60:.0f} minutes")
+        return {"ok": False, "result": None,
+                "message": f"{pid} has expired ({ttl_sec / 60:.0f}-minute window). Nothing was placed."}
+    if prop.status.value == "pending":
+        if style == "market":
+            for leg in prop.legs:
+                leg.order_type = "MARKET"
+        elif style in ("mixed", "limit"):
+            for leg in prop.legs:
+                if leg.transaction_type == "SELL":
+                    leg.order_type = "MARKET" if style == "mixed" else "LIMIT"
+    res = order_mgr.execute_proposal(pid, emotion=emotion)
+    placed = len(res.get("placed") or [])
+    if res.get("status") == "placed":
+        extra = ""
+        try:
+            from scanner import morning_picks
+            if morning_picks.is_pick(pid):
+                extra = " " + (morning_picks.on_placed(kite, order_mgr, pid) or "")
+        except Exception as e:
+            logger.error(f"Trailing stop NOT started for {pid}: {e}")
+            extra = " WARNING: the trailing stop could not be started. Set a stop in Kite yourself."
+        warn = f" Note: {res['error']}" if res.get("error") else ""
+        return {"ok": True, "result": res,
+                "message": f"Placed {pid}: {placed} order(s) filled in Kite.{extra}{warn}"}
+    if res.get("status") == "partial":
+        return {"ok": False, "result": res,
+                "message": (f"PARTLY placed {pid}: {res.get('error', '')}. Anything that filled was unwound "
+                            "(see the unwind note). Check your positions in Kite now.")}
+    return {"ok": False, "result": res,
+            "message": f"NOT placed {pid}: {res.get('error') or 'unknown reason'}."}

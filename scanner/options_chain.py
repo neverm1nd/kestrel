@@ -18,6 +18,8 @@ from math import erf, exp, log, sqrt
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from scanner import trade_quality as tq
+
 logger = logging.getLogger("scanner.options_chain")
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -34,6 +36,7 @@ SPOT_SYMBOLS = {
     "BANKNIFTY": ("NSE", "NIFTY BANK"),
     "FINNIFTY": ("NSE", "NIFTY FIN SERVICE"),
     "MIDCPNIFTY": ("NSE", "NIFTY MID SELECT"),
+    "NIFTYNXT50": ("NSE", "NIFTY NEXT 50"),
     "SENSEX": ("BSE", "SENSEX"),
     "BANKEX": ("BSE", "BANKEX"),
 }
@@ -242,10 +245,24 @@ def iv_percentile(name: str, iv_pct: float | None) -> dict:
 
 # ── Option chain ─────────────────────────────────────────────────
 
-def get_spot(kite, name: str) -> float | None:
-    if name not in SPOT_SYMBOLS:
+def _vol_context(name: str, atm_iv: float | None) -> dict | None:
+    """Realised vol, IV/RV and an IV percentile (India VIX proxy until ATM history has 20 days)."""
+    try:
+        from levels import data as ld
+        d = ld.index_daily(name) if name in INDEX_NAMES else ld.stock_daily(name)
+        vix = ld.vix_daily()
+        return tq.vol_context(atm_iv, d["close"].to_numpy() if d is not None else None,
+                              _load_iv_history().get(name), vix["close"].to_numpy() if vix is not None else None)
+    except Exception as e:
+        logger.warning(f"Vol context failed for {name}: {e}")
         return None
-    ex, sym = SPOT_SYMBOLS[name]
+
+
+def get_spot(kite, name: str) -> float | None:
+    """Index spot from SPOT_SYMBOLS; any other name is read as an NSE stock (for stock options)."""
+    if name in INDEX_NAMES and name not in SPOT_SYMBOLS:
+        return None
+    ex, sym = SPOT_SYMBOLS.get(name, ("NSE", name))
     q = kite.quote([f"{ex}:{sym}"])
     return q.get(f"{ex}:{sym}", {}).get("last_price")
 
@@ -270,9 +287,12 @@ def build_chain(kite, name: str, expiry: date, window: int = 12) -> dict:
     for r, key in zip(rows, keys):
         q = quotes.get(key, {})
         s = strikes.setdefault(r["strike"], {"strike": r["strike"], "call": None, "put": None})
+        book = tq.leg_quote(q)
         leg = {
             "token": r["instrument_token"],
             "ltp": q.get("last_price", 0),
+            "bid": book["bid"], "ask": book["ask"], "mid": book["mid"],
+            "spread_pct": book["spread_pct"], "price_source": book["source"],
             "oi": q.get("oi", 0) or 0,
             "volume": q.get("volume", 0) or 0,
         }
@@ -316,7 +336,9 @@ def build_chain(kite, name: str, expiry: date, window: int = 12) -> dict:
                 "oi": leg["oi"],
                 "oi_change_pct": change_pct,
                 "volume": leg["volume"],
-                "iv": implied_vol(leg["ltp"], spot, k, t_years, side == "call") if spot else None,
+                "bid": leg["bid"], "ask": leg["ask"], "mid": leg["mid"],
+                "spread_pct": leg["spread_pct"], "price_source": leg["price_source"],
+                "iv": implied_vol(leg["mid"] or leg["ltp"], spot, k, t_years, side == "call") if spot else None,
             }
         table.append(row)
 
@@ -350,6 +372,8 @@ def build_chain(kite, name: str, expiry: date, window: int = 12) -> dict:
         "spot_vs_max_pain": spot_vs_mp,
         "atm_iv": atm_iv,
         "iv_percentile": iv_percentile(name, atm_iv),
+        "vol": _vol_context(name, atm_iv),
+        "lot_size": rows[0].get("lot_size"),
         "max_call_oi": max_call_oi,
         "max_put_oi": max_put_oi,
         "rows": table,

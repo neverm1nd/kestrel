@@ -5,7 +5,8 @@ Evening data update, started by the watchdog at 19:45 on weekdays (or run by han
 
 1. NSE F&O bhavcopy for recent days (futures, index options) and the F&O membership list
 2. Global indices and NSE participant-wise OI
-3. Kite candles and the level scan (offline from the cache if Kite is not logged in)
+3. Kite candles and the level scan (offline from the cache if Kite is not logged in), MCX candles,
+   and the chart data pack and charts for the daily report (reports/daily/<date>_data.md, charts/)
 4. Strike probability model refresh (data\\prob_model\\latest.json)
 Each step runs on its own; one failing does not stop the rest. Log: data\\daily_update.log.
 A Telegram message is sent only if a step fails. Read-only: nothing here places orders.
@@ -78,6 +79,8 @@ def main() -> int:
         "NSE F&O files": run("NSE F&O files", ["scripts/fetch_nse_fo.py", "--start", start]),
         "Market context": run("Market context", ["scripts/fetch_macro.py", "--start", start]),
         "Level scan": run("Level scan", ["scripts/run_level_scan.py"] + ([] if kite_logged_in() else ["--offline"])),
+        **({"MCX candles": run("MCX candles", ["scripts/fetch_mcx.py"])} if kite_logged_in() else {}),
+        "Chart data pack": run("Chart data pack", ["scripts/chart_trader_report.py"]),
         "Probability model": run("Probability model", ["scripts/run_prob_model.py"]),
     }
     failed = [k for k, ok in results.items() if not ok]

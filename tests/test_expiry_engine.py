@@ -211,45 +211,53 @@ class RegimeTests(unittest.TestCase):
 
 
 class MonitorTests(unittest.TestCase):
-    """Exit order: shorts bought back first; abort before selling longs if a buy-back fails."""
-
-    class FakeOM:
-        def __init__(self, legs, fail_on=None):
-            self.legs = legs
-            self.fail_on = fail_on
-            self.calls = []
-
-        def get_proposals(self, status=None):
-            return [{"proposal_id": "P1", "legs": self.legs}]
-
-        def place_exit_order(self, tradingsymbol, transaction_type, quantity, **kw):
-            self.calls.append((tradingsymbol, transaction_type))
-            if tradingsymbol == self.fail_on:
-                return {"success": False, "error": "rejected"}
-            return {"success": True, "order_id": "1"}
+    """Exit order: shorts bought back and CONFIRMED filled first; longs kept if a buy-back does not fill."""
 
     LEGS = [
         {"tradingsymbol": "S1", "exchange": "NFO", "transaction_type": "SELL", "quantity": 65, "price": 60},
         {"tradingsymbol": "L1", "exchange": "NFO", "transaction_type": "BUY", "quantity": 65, "price": 30},
     ]
 
+    def setUp(self):
+        from kite import safe_exit
+        self._sleep, safe_exit.SLEEP = safe_exit.SLEEP, lambda s: None
+
+    def tearDown(self):
+        from kite import safe_exit
+        safe_exit.SLEEP = self._sleep
+
+    def _om(self, **kw):
+        from tests.fake_exchange import Exchange, FakeOM
+        ex = Exchange(net={"S1": -65, "L1": 65}, **kw)
+        return ex, FakeOM(ex, [{"proposal_id": "P1", "legs": self.LEGS}])
+
     def test_shorts_bought_back_before_longs_sold(self):
         from scanner import expiry_monitor as em
-        om = self.FakeOM(self.LEGS)
-        msg = em.execute_exit(kite=object(), order_mgr=om, pid="P1")
+        ex, om = self._om()
+        msg = em.execute_exit(kite=ex, order_mgr=om, pid="P1")
         self.assertEqual(om.calls, [("S1", "BUY"), ("L1", "SELL")])
-        self.assertIn("Exit sent", msg)
+        self.assertEqual(ex.net, {"S1": 0, "L1": 0})
+        self.assertIn("Closed", msg)
 
     def test_abort_keeps_longs_when_buy_back_fails(self):
         from scanner import expiry_monitor as em
-        om = self.FakeOM(self.LEGS, fail_on="S1")
-        msg = em.execute_exit(kite=object(), order_mgr=om, pid="P1")
-        self.assertEqual(om.calls, [("S1", "BUY")])
-        self.assertIn("Long legs NOT sold", msg)
+        ex, om = self._om(reject={"S1"})
+        msg = em.execute_exit(kite=ex, order_mgr=om, pid="P1")
+        self.assertEqual({c for c in om.calls}, {("S1", "BUY")})
+        self.assertIn("Long legs were NOT sold", msg)
+        self.assertEqual(ex.net["L1"], 65)
+
+    def test_unfilled_buy_back_keeps_longs(self):
+        from scanner import expiry_monitor as em
+        ex, om = self._om(unfilled={"S1"})
+        msg = em.execute_exit(kite=ex, order_mgr=om, pid="P1")
+        self.assertNotIn(("L1", "SELL"), om.calls)          # accepted but never filled: no long sold
+        self.assertEqual(len(ex.cancelled), 4)              # every repriced attempt was cancelled
+        self.assertIn("NOT sold", msg)
 
     def test_nothing_closes_without_kite(self):
         from scanner import expiry_monitor as em
-        om = self.FakeOM(self.LEGS)
+        ex, om = self._om()
         self.assertIn("Nothing closed", em.execute_exit(kite=None, order_mgr=om, pid="P1"))
         self.assertEqual(om.calls, [])
 
@@ -387,17 +395,13 @@ class AutoStopTests(unittest.TestCase):
             {"tradingsymbol": "L1", "exchange": "NFO", "transaction_type": "BUY", "quantity": 65, "price": 30},
         ]
 
-    class OM:
-        def __init__(self, legs, expiry):
-            self.legs, self.expiry, self.calls = legs, expiry, []
-
-        def get_proposals(self, status=None):
-            return [{"proposal_id": "P1", "underlying": "NIFTY", "expiry": self.expiry,
-                     "strategy": "credit_spread", "legs": self.legs}]
-
-        def place_exit_order(self, tradingsymbol, transaction_type, quantity, **kw):
-            self.calls.append((tradingsymbol, transaction_type))
-            return {"success": True, "order_id": "x"}
+    def OM(self, legs, expiry):
+        from tests.fake_exchange import Exchange, FakeOM
+        from kite import safe_exit
+        safe_exit.SLEEP = lambda s: None
+        self.ex = Exchange(net={"S1": -65, "L1": 65})
+        return FakeOM(self.ex, [{"proposal_id": "P1", "underlying": "NIFTY", "expiry": expiry,
+                                 "strategy": "credit_spread", "legs": legs}])
 
     def _run(self, om, notes):
         em = self.em
@@ -407,7 +411,7 @@ class AutoStopTests(unittest.TestCase):
         orig = em._stale_check
         em._stale_check = lambda *a, **k: False     # prices are stubbed here, so skip the freshness check
         try:
-            return em.tick(kite=object(), order_mgr=om, notify=lambda t, b: notes.append(t), now=self.Now())
+            return em.tick(kite=self.ex, order_mgr=om, notify=lambda t, b: notes.append(t), now=self.Now())
         finally:
             em._stale_check = orig
 
@@ -460,49 +464,34 @@ class PositionRiskTests(unittest.TestCase):
 
 
 class FlattenTests(unittest.TestCase):
-    class Kite:
-        def __init__(self, net):
-            self.net = net
-
-        def positions(self):
-            return {"net": self.net}
-
-    class OM:
-        def __init__(self, fail_on=None):
-            self.calls, self.fail_on = [], fail_on
-
-        def place_exit_order(self, tradingsymbol, transaction_type, quantity, **kw):
-            self.calls.append((tradingsymbol, transaction_type, quantity))
-            ok = tradingsymbol != self.fail_on
-            return {"success": ok, "error": "rejected"}
-
     def setUp(self):
         from scanner import portfolio_watch as pw
+        from kite import safe_exit
         self.pw = pw
+        self._sleep, safe_exit.SLEEP = safe_exit.SLEEP, lambda s: None
         pw._instruments = lambda kite: [
             {"tradingsymbol": "P26", "instrument_type": "PE"},
             {"tradingsymbol": "C26", "instrument_type": "CE"},
             {"tradingsymbol": "FUT1", "instrument_type": "FUT"},
         ]
 
+    def tearDown(self):
+        from kite import safe_exit
+        safe_exit.SLEEP = self._sleep
+
     def test_shorts_first_then_longs_and_futures_reported(self):
-        net = [{"tradingsymbol": "P26", "quantity": -65, "exchange": "NFO"},
-               {"tradingsymbol": "C26", "quantity": 65, "exchange": "NFO"},
-               {"tradingsymbol": "FUT1", "quantity": 65, "exchange": "NFO"}]
-        om = self.OM()
-        msg = self.pw.flatten(self.Kite(net), om)
-        self.assertEqual(om.calls, [("P26", "BUY", 65), ("C26", "SELL", 65)])
+        from tests.fake_exchange import Exchange, FakeOM
+        ex = Exchange(net={"P26": -65, "C26": 65, "FUT1": 65})
+        msg = self.pw.flatten(ex, FakeOM(ex))
+        self.assertEqual(ex.calls, [("P26", "BUY", 65), ("C26", "SELL", 65)])
         self.assertIn("FUT1", msg)
 
     def test_stop_if_buy_back_fails(self):
-        net = [{"tradingsymbol": "P26", "quantity": -65, "exchange": "NFO"},
-               {"tradingsymbol": "C26", "quantity": 65, "exchange": "NFO"}]
-        om = self.OM(fail_on="P26")
-        msg = self.pw.flatten(self.Kite(net), om)
-        self.assertEqual(om.calls, [("P26", "BUY", 65)])
-        self.assertIn("Longs NOT sold", msg)
-
-
+        from tests.fake_exchange import Exchange, FakeOM
+        ex = Exchange(net={"P26": -65, "C26": 65}, reject={"P26"})
+        msg = self.pw.flatten(ex, FakeOM(ex))
+        self.assertEqual({c[:2] for c in ex.calls}, {("P26", "BUY")})
+        self.assertIn("Long legs were NOT sold", msg)
 
 
 class BreachFlowTests(unittest.TestCase):

@@ -41,7 +41,7 @@ def report_text(snap: dict) -> str:
              f"Net delta {s['net_delta_units']:,.0f} units"]
     for r in snap["rows"]:
         lines.append(f"{r['side']} {r['strike']:g}{r['type']} qty {r['quantity']} · "
-                     f"P&L ₹{r['pnl']:,.0f} · spot {r['distance_pct']}% away · "
+                     f"P&L since entry ₹{r['pnl']:,.0f} · spot {r['distance_pct']}% away · "
                      f"ITM chance {r['itm_chance_pct']}%")
     if not snap["rows"]:
         lines.append("No open option positions.")
@@ -70,9 +70,9 @@ def tick(kite, notify, limit: float, order_mgr=None, now=None, clock=time.time) 
         minutes = FLATTEN_COUNTDOWN_SEC // 60
         delivered = notify(
             f"LIMIT BREACHED · P&L ₹{snap['summary']['total_pnl']:,.0f} against limit ₹{limit:,.0f}.\n"
-            f"Auto flatten of ALL open options at MARKET in {minutes} minutes, unless you tap Cancel.\n"
+            f"Auto flatten of ALL open options (shorts bought back first) in {minutes} minutes, unless you tap Cancel.\n"
             "Flatten now closes them straight away.",
-            [[{"text": "Flatten now (MARKET)", "callback_data": "flatten:all"}],
+            [[{"text": "Flatten now", "callback_data": "flatten:all"}],
              [{"text": "Cancel auto-flatten", "callback_data": "cancelflat:all"}]])
         if delivered:
             _breach_day = today
@@ -109,21 +109,12 @@ def flatten(kite, order_mgr) -> str:
     inst = {r["tradingsymbol"]: r for r in _instruments(kite)}
     opts = [p for p in net if inst.get(p["tradingsymbol"], {}).get("instrument_type") in ("CE", "PE")]
     others = [p["tradingsymbol"] for p in net if p not in opts]
-    shorts = [p for p in opts if p["quantity"] < 0]
-    longs = [p for p in opts if p["quantity"] > 0]
-    for p in shorts:
-        res = order_mgr.place_exit_order(tradingsymbol=p["tradingsymbol"], transaction_type="BUY",
-                                         quantity=abs(p["quantity"]), order_type="MARKET",
-                                         exchange=p.get("exchange", "NFO"), tag="STS-FLATTEN")
-        if not res.get("success"):
-            return (f"Stopped: buy-back of {p['tradingsymbol']} failed ({res.get('error')}). "
-                    "Longs NOT sold. Check Positions now.")
-    for p in longs:
-        res = order_mgr.place_exit_order(tradingsymbol=p["tradingsymbol"], transaction_type="SELL",
-                                         quantity=p["quantity"], order_type="MARKET",
-                                         exchange=p.get("exchange", "NFO"), tag="STS-FLATTEN")
-        if not res.get("success"):
-            return (f"Shorts closed, but sell of {p['tradingsymbol']} failed ({res.get('error')}). "
-                    "Check Positions now.")
+    from kite.safe_exit import close_legs
+    legs = [{"tradingsymbol": p["tradingsymbol"], "exchange": p.get("exchange", "NFO"),
+             "transaction_type": "SELL" if p["quantity"] < 0 else "BUY", "quantity": abs(int(p["quantity"]))}
+            for p in opts]
+    res = close_legs(kite, order_mgr, legs, tag="STS-FLATTEN")
+    if not res["ok"]:
+        return f"Flatten stopped: {res['message']}"
     note = f" Not closed (not options): {', '.join(others)}." if others else ""
-    return f"Flatten sent: {len(shorts)} short(s) bought back, {len(longs)} long(s) sold at MARKET.{note}"
+    return f"Flatten done. {res['message']}{note}"

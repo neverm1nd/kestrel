@@ -43,6 +43,21 @@ case "${1:-check}" in
         date +%s > "$STATE/hb_alert"
       fi
     fi
+    # Trailing stops: alert if the stop loop goes quiet while positions are open, in market hours
+    if grep -q '"status": "open"' "$PROJ/data/trailing_stops.json" 2>/dev/null; then
+      hm=$(date +%H%M); dow=$(date +%u)
+      if [ "$dow" -le 5 ] && [ "$hm" -ge 0920 ] && [ "$hm" -le 1525 ]; then
+        tb=$(grep -o '"at": *"[^"]*"' "$PROJ/data/trail_heartbeat.json" 2>/dev/null | cut -d'"' -f4)
+        tsec=0; [ -n "$tb" ] && tsec=$(date -d "$tb" +%s 2>/dev/null || echo 0)
+        tage=$(( $(date +%s) - tsec ))
+        tlast=$(cat "$STATE/trail_alert" 2>/dev/null || echo 0)
+        if [ "$tage" -gt 300 ] && [ $(( $(date +%s) - tlast )) -gt 900 ]; then
+          log "Trailing stops not checked for $((tage / 60)) min with positions open"
+          tg "Trailing stops have not been checked for $((tage / 60)) min while positions are open. Watch them in Kite; the max loss shown at entry still caps each spread."
+          date +%s > "$STATE/trail_alert"
+        fi
+      fi
+    fi
     find "$LOG" -size +5M -exec sh -c 'tail -n 20000 "$1" > "$1.tmp" && mv "$1.tmp" "$1"' _ {} \; 2>/dev/null
     ;;
   morning)

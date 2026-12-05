@@ -20,6 +20,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
@@ -27,7 +28,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from html import escape as html_escape
 from fastapi.staticfiles import StaticFiles
@@ -46,6 +47,7 @@ from logging.handlers import TimedRotatingFileHandler  # noqa: E402
 from pathlib import Path as _Path  # noqa: E402
 
 _LOG_DIR = _Path(__file__).resolve().parent / "data"
+PROPOSALS_FILE = _LOG_DIR / "proposals.json"
 _LOG_DIR.mkdir(exist_ok=True)
 _file_log = TimedRotatingFileHandler(_LOG_DIR / "kestrel.log", when="midnight",
                                      backupCount=30, encoding="utf-8")  # one file per day, 30 kept
@@ -95,7 +97,7 @@ def _restore_saved_session() -> bool:
     kite_auth = auth
     kite = auth._kite
     market_data = MarketDataService(kite)
-    order_mgr = OrderManager(kite, risk_mgr, journal)
+    order_mgr = OrderManager(kite, risk_mgr, journal, state_file=PROPOSALS_FILE)
     position_monitor = PositionMonitor(kite, order_mgr, journal, risk_mgr)
     oi_scanner = OIScanner(kite)
     logger.info("Kite session restored from today's saved token")
@@ -125,6 +127,27 @@ async def _auto_connect_loop() -> None:
         await asyncio.sleep(30)
 
 
+async def _iv_record_loop() -> None:
+    """Record each index's nearest-expiry ATM IV once per trading day, between 15:15 and 15:29 IST,
+    so IV percentile builds its own history. Reads quotes only."""
+    from scanner import trade_quality as tq
+    from scanner.options_chain import now_ist
+    last_day = None
+    while True:
+        try:
+            n = now_ist()
+            mins = n.hour * 60 + n.minute
+            if (last_day != n.date() and 915 <= mins <= 929 and tq.is_trading_day(n.date())
+                    and kite_auth and kite_auth.is_authenticated):
+                done = await asyncio.to_thread(tq.record_daily_iv, kite_auth.get_kite())
+                logger.info(f"Daily ATM IV recorded: {done}")
+                if any(v is not None for v in done.values()):
+                    last_day = n.date()
+        except Exception as e:
+            logger.warning(f"Daily IV record failed: {e}")
+        await asyncio.sleep(120)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("Systematic Trading System starting...")
@@ -133,10 +156,11 @@ async def lifespan(app: FastAPI):
     startup_task = asyncio.create_task(_fii_startup_sync())
     loop_task = asyncio.create_task(_fii_autofetch_loop())
     connect_task = asyncio.create_task(_auto_connect_loop())
+    iv_task = asyncio.create_task(_iv_record_loop())
     try:
         from scanner import telegram_ops as tg
         tg.configure(lambda: kite_auth.get_kite() if kite_auth and kite_auth.is_authenticated else None,
-                     lambda: order_mgr, risk_mgr)
+                     lambda: order_mgr, risk_mgr, journal)
         tg.start()
     except Exception as e:
         logger.warning(f"Telegram link not started: {e}")
@@ -149,6 +173,7 @@ async def lifespan(app: FastAPI):
     yield
     loop_task.cancel()
     connect_task.cancel()
+    iv_task.cancel()
     startup_task.cancel()
     # Stop background tasks on shutdown
     if position_monitor and position_monitor.is_running:
@@ -181,9 +206,37 @@ async def _unhandled_error(request: Request, exc: Exception):
         logger.error("Unhandled error on %s: %s", request.url.path, exc, exc_info=exc)
     return JSONResponse({"detail": msg, "kind": kind}, status_code=status)
 
+# Who may call the API. Kestrel is reachable only on your tailnet (Tailscale serve), and it has no login of
+# its own, so two guards stop other web pages from driving it through your browser:
+#  1. CORS: only Kestrel's own address (and local) may read responses or send JSON from a browser.
+#  2. Every request that changes something (POST/PUT/PATCH/DELETE on /api) must carry the header
+#     X-Kestrel-Client. Browsers only send custom headers after a CORS check, which other sites now fail;
+#     the dashboard adds it to every call. Scripts on the server (curl) can add it too.
+# Optional: KESTREL_ALLOWED_USERS=you@example.com,... restricts the tailnet users Tailscale says are calling.
+_ORIGINS = [o.strip() for o in os.getenv(
+    "KESTREL_ORIGINS", "https://ip-172-26-11-98.tail066935.ts.net,http://127.0.0.1:8000,http://localhost:8000"
+).split(",") if o.strip()]
+_ALLOWED_USERS = {u.strip().lower() for u in os.getenv("KESTREL_ALLOWED_USERS", "").split(",") if u.strip()}
+CLIENT_HEADER = "x-kestrel-client"
+
+
+@app.middleware("http")
+async def _guard(request: Request, call_next):
+    path = request.url.path
+    if _ALLOWED_USERS:
+        who = (request.headers.get("tailscale-user-login") or "").lower()
+        if who and who not in _ALLOWED_USERS:
+            return JSONResponse({"detail": "Not allowed for this tailnet user."}, status_code=403)
+    if (path.startswith("/api/") and request.method in ("POST", "PUT", "PATCH", "DELETE")
+            and not request.headers.get(CLIENT_HEADER)):
+        return JSONResponse({"detail": "Missing X-Kestrel-Client header (blocked as a possible cross-site "
+                                       "request)."}, status_code=403)
+    return await call_next(request)
+
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_ORIGINS,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -314,7 +367,7 @@ async def kite_login():
         if not market_data:
             market_data = MarketDataService(kite)
         if not order_mgr:
-            order_mgr = OrderManager(kite, risk_mgr, journal)
+            order_mgr = OrderManager(kite, risk_mgr, journal, state_file=PROPOSALS_FILE)
         if not position_monitor:
             position_monitor = PositionMonitor(kite, order_mgr, journal, risk_mgr)
         if not oi_scanner:
@@ -401,7 +454,7 @@ async def kite_session(request_token: str):
         # Initialize all Kite-dependent services
         kite = kite_auth.get_kite()
         market_data = MarketDataService(kite)
-        order_mgr = OrderManager(kite, risk_mgr, journal)
+        order_mgr = OrderManager(kite, risk_mgr, journal, state_file=PROPOSALS_FILE)
         position_monitor = PositionMonitor(kite, order_mgr, journal, risk_mgr)
         oi_scanner = OIScanner(kite)
 
@@ -644,30 +697,14 @@ async def approve_trade(proposal_id: str, data: ApprovalInput | None = None):
         raise HTTPException(400, "Not authenticated.")
 
     emotion = data.emotion if data else "calm"
-    result = order_mgr.execute_proposal(proposal_id, emotion=emotion)
-
-    if not result.get("success"):
-        raise HTTPException(400, result.get("error", "Execution failed"))
-
-    # Start monitoring if orders were placed
-    if result.get("placed") and position_monitor:
-        proposal = order_mgr.get_proposal(proposal_id)
-        if proposal:
-            for leg in proposal.legs:
-                if leg.order_id:
-                    position_monitor.add_position(MonitoredPosition(
-                        journal_trade_id=proposal.journal_trade_id,
-                        tradingsymbol=leg.tradingsymbol,
-                        exchange=leg.exchange,
-                        quantity=-leg.quantity if leg.transaction_type == "SELL" else leg.quantity,
-                        entry_price=leg.price,
-                        stop_loss=leg.price * 2 if leg.transaction_type == "SELL" else leg.price * 0.5,
-                        target=leg.price * 0.1 if leg.transaction_type == "SELL" else leg.price * 1.5,
-                        strategy=proposal.strategy,
-                        underlying=proposal.underlying,
-                    ))
-
-    return result
+    from scanner import approval
+    kite = kite_auth.get_kite() if kite_auth and kite_auth.is_authenticated else None
+    # Same path as Telegram: approval window, safe placement, trailing stop for 9:30 picks. Runs in a
+    # thread so the server keeps answering while fills are confirmed.
+    out = await asyncio.to_thread(approval.approve, order_mgr, kite, proposal_id, "limit", emotion)
+    if not out["ok"] and not (out["result"] or {}).get("placed"):
+        raise HTTPException(400, out["message"])
+    return {**(out["result"] or {}), "message": out["message"]}
 
 
 @app.post("/api/trade/reject/{proposal_id}")
@@ -809,8 +846,9 @@ def _kite_day_pnl():
     """Kite's day P&L (realised + unrealised) across all positions, including manual trades."""
     if not kite_auth or not kite_auth.is_authenticated:
         return None
+    from scanner.position_risk import day_pnl
     pos = (kite_auth.get_kite().positions() or {}).get("net", []) or []
-    return sum(p.get("pnl") or 0 for p in pos)
+    return sum(day_pnl(p) for p in pos)
 
 
 risk_mgr.live_pnl_provider = _kite_day_pnl
@@ -1275,6 +1313,43 @@ async def option_chain(underlying: str, expiry: str, window: int = 12):
     return await asyncio.to_thread(oc.build_chain, kite, underlying.upper(), exp, window)
 
 
+class IdeasRequest(BaseModel):
+    ideas: list[dict]
+
+
+@app.post("/api/ideas/evaluate")
+async def ideas_evaluate(req: IdeasRequest):
+    """
+    Price trade ideas at bid/ask mid and rank them: expected value, probability of profit, liquidity,
+    backtest edge, lots from the risk plan, and a correlation-aware pick. Reads quotes only; nothing is placed.
+    Each idea: {symbol, expiry (YYYY-MM-DD), direction (bullish|bearish|neutral), setup (backtest label),
+    strategy, legs: [{side: B|S, type: C|P, strike}], plus any notes you want carried through}.
+    """
+    from scanner import trade_quality as tq
+    if not req.ideas or len(req.ideas) > 40:
+        raise HTTPException(400, "Send between 1 and 40 ideas")
+    for i in req.ideas:
+        legs = i.get("legs") or []
+        if not i.get("symbol") or not i.get("expiry") or not legs or len(legs) > 4 or any(
+                l.get("side") not in ("B", "S") or l.get("type") not in ("C", "P") or not l.get("strike") for l in legs):
+            raise HTTPException(400, f"Bad idea: {str(i)[:120]}")
+    kite = _require_kite()
+    return await asyncio.to_thread(tq.evaluate_ideas, kite, req.ideas)
+
+
+@app.get("/api/review/weekly")
+async def review_weekly(weeks: int = 12):
+    from core import review
+    return await asyncio.to_thread(review.build, max(1, min(weeks, 104)))
+
+
+@app.get("/reviews/weekly", response_class=HTMLResponse)
+async def review_weekly_page(weeks: int = 12):
+    from core import review
+    r = await asyncio.to_thread(review.build, max(1, min(weeks, 104)))
+    return review.render_html(r)
+
+
 @app.get("/api/live/risk")
 async def live_risk():
     """Risk for every open option position, including trades placed directly in Kite."""
@@ -1662,6 +1737,67 @@ async def ai_status():
         "kite_connected": bool(oi_scanner),
         "ready": bool(_ai_api_key and oi_scanner),
     }
+
+
+# ── Daily chart reports (read-only) ─────────────────────────────
+
+REPORTS_DIR = Path(__file__).parent / "reports" / "daily"
+_REPORT_NAME = re.compile(r"^(?:[A-Za-z0-9_\-]+\.(?:md|html)|charts/[0-9\-]+/[A-Za-z0-9_\-]+\.png)$")
+_REPORT_TYPES = {".png": "image/png", ".md": "text/markdown; charset=utf-8", ".html": "text/html; charset=utf-8"}
+# HTML reports run inline scripts on this origin: allow only what the page needs and block
+# all network calls (connect-src 'none'), so a report can never reach the trading API.
+_REPORT_HTML_CSP = (
+    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' https://fonts.googleapis.com; "
+    "font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'none'; form-action 'none'; "
+    "base-uri 'none'; frame-ancestors 'self'"
+)
+
+
+def _report_path(name: str) -> Path:
+    """Resolve a report file under reports/daily, refusing anything else."""
+    if not _REPORT_NAME.match(name):
+        raise HTTPException(status_code=404, detail="Not found")
+    path = (REPORTS_DIR / name).resolve()
+    if REPORTS_DIR.resolve() not in path.parents or not path.is_file():
+        raise HTTPException(status_code=404, detail="Not found")
+    return path
+
+
+@app.get("/reports/file/{name:path}")
+async def report_file(name: str):
+    path = _report_path(name)
+    headers = {"Content-Security-Policy": _REPORT_HTML_CSP, "X-Content-Type-Options": "nosniff"} \
+        if path.suffix == ".html" else None
+    return FileResponse(path, media_type=_REPORT_TYPES[path.suffix], headers=headers)
+
+
+@app.get("/reports", response_class=HTMLResponse)
+async def reports_index():
+    """List the daily reports, newest first, with links to the markdown and charts."""
+    items = []
+    reports = [p for p in REPORTS_DIR.glob("*.md") if not p.stem.endswith("_data")] if REPORTS_DIR.exists() else []
+    for md in sorted(reports, reverse=True):
+        day = md.stem
+        html_report = REPORTS_DIR / f"{day}.html"
+        html_link = (f'<a href="/reports/file/{html_escape(html_report.name)}" target="_blank" rel="noopener">'
+                     f'<b>View report (HTML)</b></a> · ') if html_report.exists() else ""
+        charts = sorted((REPORTS_DIR / "charts" / day).glob("*.png")) if (REPORTS_DIR / "charts" / day).exists() else []
+        chart_links = " ".join(
+            f'<a href="/reports/file/charts/{html_escape(day)}/{html_escape(c.name)}">{html_escape(c.stem)}</a>'
+            for c in charts)
+        data = REPORTS_DIR / f"{day}_data.md"
+        data_link = f'<a href="/reports/file/{html_escape(data.name)}">data pack</a> · ' if data.exists() else ""
+        items.append(f'<section><h2>{html_escape(day)}</h2>'
+                     f'<p>{html_link}<a href="/reports/file/{html_escape(md.name)}" download>Download report (.md)</a> · '
+                     f'{data_link}charts: {chart_links or "none yet"}</p></section>')
+    body = "\n".join(items) or "<p>No reports yet. Run /chart-trader-daily in Claude Code.</p>"
+    return (
+        "<!DOCTYPE html><html><head><meta charset='utf-8'><title>Kestrel daily reports</title>"
+        "<style>body{font-family:Inter,system-ui,sans-serif;max-width:900px;margin:2rem auto;padding:0 1rem;"
+        "color:#222}a{color:#1565c0}section{border-bottom:1px solid #ddd;padding-bottom:1rem;margin-bottom:1rem}"
+        "</style></head><body><h1>Daily chart reports</h1>"
+        "<p><a href='/reviews/weekly'>Weekly review: which setups make money</a></p>" + body + "</body></html>"
+    )
 
 
 # ── Dashboard (serve static files) ──────────────────────────────

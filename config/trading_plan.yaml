@@ -135,19 +135,20 @@ risk:
   # === Per-Trade Risk ===
   max_risk_per_trade_pct: 2          # Max 2% of capital per trade
   max_risk_per_trade_inr: 10000      # Hard INR cap per trade
+  entry_after: "09:30"               # No new entries before this time (IST). Was 11:00; 9:30 picks need it.
 
   # === Daily Limits ===
-  max_daily_loss_inr: 25000          # Stop trading for the day (set by Bhavin)
-  max_daily_loss_pct: 5              # 5% of capital
+  max_daily_loss_inr: 40000          # Stop trading for the day (set by Bhavin, 5 Dec 2026)
+  max_daily_loss_pct: 8              # 8% of capital (matches ₹40,000)
   max_trades_per_day: 3              # Prevents overtrading
 
   # === Weekly Limits ===
-  max_weekly_loss_inr: 30000         # Stop trading for the week
-  max_weekly_loss_pct: 6
+  max_weekly_loss_inr: 60000         # Stop trading for the week (raised 5 Dec 2026 to sit above the ₹40k daily limit)
+  max_weekly_loss_pct: 12
 
   # === Monthly Limits ===
-  max_monthly_loss_inr: 50000        # Stop trading for the month
-  max_monthly_loss_pct: 10           # Circuit breaker
+  max_monthly_loss_inr: 100000       # Stop trading for the month (raised 5 Dec 2026 to sit above the weekly limit)
+  max_monthly_loss_pct: 20           # Circuit breaker
 
   # === Position Sizing ===
   max_open_positions: 3              # Focus > diversification
@@ -171,7 +172,7 @@ entry_checklist:
   - "No major event in next 2 trading days"
   - "Not already at max open positions"
   - "Not already at daily/weekly/monthly loss limit"
-  - "Entry after 11:00 AM IST (no first-hour trades)"
+  - "Entry after the plan's entry time (risk.entry_after, 09:30 IST)"
   - "Bid-ask spread is acceptable (< 2% of premium)"
   - "Defined exit: profit target, stop loss, and time stop"
 
@@ -239,6 +240,14 @@ behavioral_rules:
   - "No trading on budget day, election day, or RBI day"
   - "Take a 1-week break after hitting monthly loss limit"
   - "Journal EVERY trade, including the reason and emotion"
+
+# ── Automation ──────────────────────────────────────────────────
+automation:
+  morning_picks: true                # 9:30 picks on Telegram (nothing placed without Approve)
+  picks_max_lots: 1                  # start small: cap each pick at 1 lot; raise once fills look right
+  engine_proposals: false            # older 30-minute NIFTY/BANKNIFTY engine proposals (one source only)
+  require_edge: true                 # pick only with a backtest-supported setup or clearly mispriced options
+                                     # (debit when IV is cheap vs realised, credit when rich); else stand aside
 
 # ── Kite API Settings ───────────────────────────────────────────
 kite:

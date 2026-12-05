@@ -56,7 +56,26 @@ class TradeJournal:
         conn.row_factory = sqlite3.Row
         return conn
 
+    def _migrate_old_schema(self) -> None:
+        """An older risk-manager table (id..data, 13 columns) could exist first and block every insert.
+        Empty: replace it. Not empty: keep it as trades_legacy and start the full table."""
+        conn = self._conn()
+        try:
+            cols = [r[1] for r in conn.execute("PRAGMA table_info(trades)")]
+            if cols and "legs" not in cols:
+                n = conn.execute("SELECT COUNT(*) FROM trades").fetchone()[0]
+                if n:
+                    conn.execute("ALTER TABLE trades RENAME TO trades_legacy")
+                    logger.warning(f"Old trades table kept as trades_legacy ({n} rows)")
+                else:
+                    conn.execute("DROP TABLE trades")
+                    logger.warning("Replaced an empty old-format trades table")
+                conn.commit()
+        finally:
+            conn.close()
+
     def _init_db(self) -> None:
+        self._migrate_old_schema()
         conn = self._conn()
         conn.executescript("""
             CREATE TABLE IF NOT EXISTS trades (

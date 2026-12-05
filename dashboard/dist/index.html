@@ -474,6 +474,7 @@ body {
     <button class="tab-btn" data-tab="levels">Levels</button>
     <button class="tab-btn" data-tab="ai">AI Backtest</button>
     <button class="tab-btn" data-tab="ask">Ask Kestrel</button>
+    <a class="tab-btn" href="/reports" target="_blank" rel="noopener">Daily Report</a>
   </div>
   <div class="subset" data-group="journal" hidden>
     <button class="tab-btn" data-tab="journal">Trade Journal</button>
@@ -1417,6 +1418,18 @@ body {
 </div>
 
 <script>
+// Kestrel API guard: every call carries X-Kestrel-Client (the server refuses state changes without it).
+(function () {
+  const f = window.fetch.bind(window);
+  window.fetch = function (url, opts) {
+    opts = Object.assign({}, opts || {});
+    const h = new Headers(opts.headers || {});
+    h.set('X-Kestrel-Client', 'dashboard');
+    opts.headers = h;
+    return f(url, opts);
+  };
+})();
+
 const API = '';  // Same origin
 let isKiteAuthenticated = false;
 

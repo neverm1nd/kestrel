@@ -6,6 +6,8 @@ Rules:
   If a buy-back cannot be filled, the longs are kept, so the position stays hedged.
 - Quantities come from Kite's net positions (what you actually hold), never more than the leg's own size,
   so two exit paths acting on the same spread cannot sell a long twice.
+- Each closing order uses the product (MIS or NRML) of the position it closes. Kite keeps MIS and NRML
+  positions apart: closing an MIS position with an NRML order would open a new position instead.
 - Only one close runs at a time (a process-wide lock).
 - No MARKET orders: Zerodha restricts them on stock options. Each order is a limit priced through the book,
   repriced further on each attempt; the last attempt is at the exchange's circuit limit, which fills like a
@@ -27,6 +29,7 @@ WAIT_SEC = 8                         # per attempt
 CANCEL_WAIT_SEC = 6
 TERMINAL = ("COMPLETE", "REJECTED", "CANCELLED")
 SLEEP = time.sleep                   # tests replace this
+DEFAULT_PRODUCT = "NRML"             # when Kite does not say (older rows) or the caller gives none
 
 
 def round_tick(x: float, up: bool) -> float:
@@ -44,12 +47,46 @@ def remaining(legs: list[dict], net: dict[str, int]) -> dict[str, int]:
     return out
 
 
-def net_positions(kite) -> dict[str, int] | None:
+def net_by_product(kite) -> dict[tuple[str, str], int] | None:
+    """{(symbol, product): net quantity}. MIS and NRML of one symbol are separate positions in Kite."""
     try:
-        return {p["tradingsymbol"]: int(p.get("quantity") or 0) for p in (kite.positions() or {}).get("net", [])}
+        out: dict[tuple[str, str], int] = {}
+        for p in (kite.positions() or {}).get("net", []):
+            key = (p["tradingsymbol"], p.get("product") or DEFAULT_PRODUCT)
+            out[key] = out.get(key, 0) + int(p.get("quantity") or 0)
+        return out
     except Exception as e:
         logger.warning(f"Could not read positions: {e}")
         return None
+
+
+def net_positions(kite) -> dict[str, int] | None:
+    """{symbol: net quantity}, all products added together."""
+    by = net_by_product(kite)
+    if by is None:
+        return None
+    out: dict[str, int] = {}
+    for (sym, _), q in by.items():
+        out[sym] = out.get(sym, 0) + q
+    return out
+
+
+def close_units(legs: list[dict], netp: dict[tuple[str, str], int]) -> list[tuple[dict, str, int]]:
+    """(leg, product, quantity) to close: what is held in each product on the leg's side, at most the leg's size."""
+    units, pool = [], dict(netp)              # pool is used up as legs claim it: no holding is closed twice
+    for l in legs:
+        need = int(l["quantity"])
+        for (sym, prod) in sorted(pool):
+            if sym != l["tradingsymbol"] or need <= 0:
+                continue
+            q = pool[(sym, prod)]
+            held = q if l["transaction_type"] == "BUY" else -q
+            if held > 0:
+                take = min(held, need)
+                units.append((l, prod, take))
+                need -= take
+                pool[(sym, prod)] = q - take if l["transaction_type"] == "BUY" else q + take
+    return units
 
 
 def limit_price(q: dict, side: str, step: int) -> float | None:
@@ -99,7 +136,8 @@ def wait_terminal(kite, order_id: str, timeout: float, sleep=None) -> tuple[str,
     return st
 
 
-def close_one(kite, order_mgr, sym: str, exch: str, side: str, qty: int, tag: str, sleep=None) -> dict:
+def close_one(kite, order_mgr, sym: str, exch: str, side: str, qty: int, tag: str, sleep=None,
+              product: str = DEFAULT_PRODUCT) -> dict:
     """Close `qty` of one contract with repriced limits. Returns filled quantity and average price."""
     sleep = sleep or SLEEP
     key = f"{exch}:{sym}"
@@ -118,7 +156,7 @@ def close_one(kite, order_mgr, sym: str, exch: str, side: str, qty: int, tag: st
             sleep(2)
             continue
         res = order_mgr.place_exit_order(tradingsymbol=sym, transaction_type=side, quantity=left, price=price,
-                                         order_type="LIMIT", exchange=exch, tag=tag)
+                                         order_type="LIMIT", exchange=exch, tag=tag, product=product)
         if not res.get("success"):
             last_err = res.get("error") or "order not accepted"
             continue
@@ -152,32 +190,32 @@ def close_legs(kite, order_mgr, legs: list[dict], tag: str, use_net: bool = True
     """
     with EXIT_LOCK:
         if use_net:
-            net = net_positions(kite)
-            if net is None:
+            netp = net_by_product(kite)
+            if netp is None:
                 return {"ok": False, "fills": {}, "message": "Could not read positions from Kite, so nothing was sent."}
-            left = remaining(legs, net)
+            units = close_units(legs, netp)
         else:
-            left = {l["tradingsymbol"]: int(l["quantity"]) for l in legs}
+            units = [(l, l.get("product") or DEFAULT_PRODUCT, int(l["quantity"])) for l in legs if int(l["quantity"]) > 0]
         fills = {}
-        shorts = [l for l in legs if l["transaction_type"] == "SELL"]
-        longs = [l for l in legs if l["transaction_type"] == "BUY"]
-        for l in shorts:
-            qty = left.get(l["tradingsymbol"], 0)
-            if qty <= 0:
-                continue
-            r = close_one(kite, order_mgr, l["tradingsymbol"], l.get("exchange", "NFO"), "BUY", qty, tag, sleep)
-            fills[l["tradingsymbol"]] = (r["filled"], r["avg"])
+
+        def _add(sym, r):
+            q0, a0 = fills.get(sym, (0, 0.0))
+            q1 = q0 + r["filled"]
+            fills[sym] = (q1, round((q0 * a0 + r["filled"] * r["avg"]) / q1, 2) if q1 else 0.0)
+
+        shorts = [u for u in units if u[0]["transaction_type"] == "SELL"]
+        longs = [u for u in units if u[0]["transaction_type"] == "BUY"]
+        for l, prod, qty in shorts:
+            r = close_one(kite, order_mgr, l["tradingsymbol"], l.get("exchange", "NFO"), "BUY", qty, tag, sleep, prod)
+            _add(l["tradingsymbol"], r)
             if r["filled"] < qty:
                 return {"ok": False, "fills": fills,
                         "message": (f"Buy-back of {l['tradingsymbol']} filled {r['filled']} of {qty} "
                                     f"({r['error'] or 'not filled'}). Long legs were NOT sold, so the position "
                                     "stays hedged. Check Kite now.")}
-        for l in longs:
-            qty = left.get(l["tradingsymbol"], 0)
-            if qty <= 0:
-                continue
-            r = close_one(kite, order_mgr, l["tradingsymbol"], l.get("exchange", "NFO"), "SELL", qty, tag, sleep)
-            fills[l["tradingsymbol"]] = (r["filled"], r["avg"])
+        for l, prod, qty in longs:
+            r = close_one(kite, order_mgr, l["tradingsymbol"], l.get("exchange", "NFO"), "SELL", qty, tag, sleep, prod)
+            _add(l["tradingsymbol"], r)
             if r["filled"] < qty:
                 return {"ok": False, "fills": fills,
                         "message": (f"Shorts closed, but the sale of {l['tradingsymbol']} filled {r['filled']} "
@@ -185,7 +223,7 @@ def close_legs(kite, order_mgr, legs: list[dict], tag: str, use_net: bool = True
                                     "(no extra risk). Check Kite.")}
         if not fills:
             return {"ok": True, "fills": {}, "message": "Nothing left to close."}
-        n_s = sum(1 for l in shorts if l["tradingsymbol"] in fills)
-        n_l = sum(1 for l in longs if l["tradingsymbol"] in fills)
+        n_s = len({u[0]["tradingsymbol"] for u in shorts})
+        n_l = len({u[0]["tradingsymbol"] for u in longs})
         return {"ok": True, "fills": fills,
                 "message": f"Closed: {n_s} short leg(s) bought back and confirmed, then {n_l} long leg(s) sold."}

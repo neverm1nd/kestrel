@@ -65,6 +65,151 @@ def _load_meta() -> None:
     except Exception as e:
         logger.warning(f"Pick metadata not loaded: {e}")
 _last_run: dict = {}
+_slots_done: set = set()                          # (day, "HH:MM") runs already made
+DEFAULT_PICK_TIMES = ("09:30", "11:00", "13:00")  # automation.picks_times overrides
+SLOT_WINDOW_MIN = 15                              # a run is due from its time to 15 minutes after
+
+# Names, so strategies can be referred to (see docs/STRATEGIES.md).
+PLAYS = {"break_up": "Breakout", "near_support": "Support", "retest_up": "Support",
+         "near_resistance": "Resistance", "retest_down": "Resistance"}
+
+
+def play_name(idea: dict) -> str:
+    """LEVELS·<play> for rule ideas, CHARTDESK·<play> for ideas from the evening chart report."""
+    family = "LEVELS" if idea.get("source") == "rules" else "CHARTDESK"
+    setup = idea.get("setup")
+    if setup == "break_down":
+        play = "Fade" if idea.get("direction") == "bullish" else "Breakdown"
+    else:
+        play = PLAYS.get(setup)
+    return f"{family}·{play}" if play else family
+
+
+def pick_times() -> list[str]:
+    v = (tq.load_plan().get("automation") or {}).get("picks_times")
+    return [str(x) for x in v] if v else list(DEFAULT_PICK_TIMES)
+
+
+def _slot_min(s: str) -> int:
+    h, m = s.split(":")
+    return int(h) * 60 + int(m)
+
+
+def current_slot(now) -> str | None:
+    m = now.hour * 60 + now.minute
+    for s in pick_times():
+        if _slot_min(s) <= m <= _slot_min(s) + SLOT_WINDOW_MIN:
+            return s
+    return None
+
+
+def _picked_today(day: date) -> list[dict]:
+    return [v for v in _load_paper().values() if v.get("day") == day.isoformat()]
+PAPER_FILE = ROOT / "data" / "paper_picks.json"   # paper picks, so "Place for real" works after a restart
+PAPER_KEEP_DAYS = 30
+REAL_UNTIL_MIN = 14 * 60 + 45                     # "Place for real" accepted until 14:45 (square-off at 15:15)
+REAL_MAX_RISK_DRIFT = 0.10                        # refuse if live max risk is >10% above the paper pick's
+
+
+def _load_paper() -> dict:
+    try:
+        return json.loads(PAPER_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def _save_paper(d: dict) -> None:
+    try:
+        cutoff = (date.today() - timedelta(days=PAPER_KEEP_DAYS)).isoformat()
+        d = {k: v for k, v in d.items() if v.get("day", "") >= cutoff}
+        PAPER_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = PAPER_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(d, indent=1, default=str), encoding="utf-8")
+        tmp.replace(PAPER_FILE)
+    except Exception as e:
+        logger.warning(f"Paper picks not saved: {e}")
+
+
+def _propose(order_mgr, idea: dict, cross: list[dict], prof: dict, lots: int, regime: str = "", vix: float = 0.0):
+    """Create the order proposal for a pick (orders are MIS, see kite.order_manager.ENTRY_PRODUCT) and keep
+    what its trailing stop needs."""
+    qty = idea["lot"] * lots
+    prop = order_mgr.create_proposal(
+        underlying=idea["symbol"], strategy=STRATEGY_KEY.get(idea["strategy"].split(" (")[0], "spread"),
+        legs=[{"tradingsymbol": l["tradingsymbol"], "exchange": l["exchange"],
+               "transaction_type": "BUY" if l["side"] == "B" else "SELL", "quantity": qty,
+               "price": l["price"], "order_type": "LIMIT"} for l in cross],
+        regime=regime, direction=idea.get("direction", "neutral"), expiry=idea["expiry"],
+        spot=idea.get("spot") or 0.0, vix=vix or 0.0,
+        setup_reason=f"setup:{idea.get('setup') or 'none'} {idea.get('thesis', '')}".strip(),
+        lot_size=idea["lot"], max_risk_inr=prof["max_loss"] * qty, num_lots=lots)
+    if prop.status.value == "pending":
+        _meta[prop.proposal_id] = {"symbol": idea["symbol"], "expiry": idea["expiry"], "lot": idea["lot"],
+                                   "lots": lots, "max_profit": prof["max_profit"], "max_loss": prof["max_loss"],
+                                   "entry_net": prof["net"], "invalidation": idea.get("invalidation", ""),
+                                   "invalid_below": idea.get("invalid_below"), "invalid_above": idea.get("invalid_above"),
+                                   "spot_key": _spot_key(idea["symbol"]),
+                                   "kind": "index" if idea["symbol"] in _index_names() else "stock"}
+        _save_meta()
+    return prop
+
+
+def place_real(kite, order_mgr, paper_pid: str, now=None) -> dict:
+    """The "Place for real" button on a paper pick: re-price at the live book and place it in Kite (MIS)."""
+    from scanner import approval
+    from scanner.options_chain import now_ist
+    from scanner.trade_quality import leg_quote, profile
+    now = now or now_ist()
+    m = now.hour * 60 + now.minute
+    book = _load_paper()
+    p = book.get(paper_pid)
+    if p is None:
+        return {"ok": False, "message": f"{paper_pid} not found. Nothing was placed."}
+    if p.get("real_pid"):
+        return {"ok": False, "message": f"{paper_pid} was already placed for real ({p['real_pid']}). Not placed again."}
+    if p["day"] != now.date().isoformat():
+        return {"ok": False, "message": f"{paper_pid} is from {p['day']}: only today's paper picks can be placed."}
+    if not (9 * 60 + 15 <= m < REAL_UNTIL_MIN):
+        return {"ok": False, "message": (f"Not placed: real trades from paper picks are accepted 9:15–"
+                                         f"{REAL_UNTIL_MIN // 60}:{REAL_UNTIL_MIN % 60:02d} (MIS, squared off at 15:15).")}
+    if kite is None or order_mgr is None:
+        return {"ok": False, "message": "Kestrel is not connected to Kite. Log in first. Nothing was placed."}
+    idea = p["idea"]
+    keys = [f"{l['exchange']}:{l['tradingsymbol']}" for l in idea["legs"]]
+    quotes = kite.quote(keys) or {}
+    legs = [{**l, **leg_quote(quotes.get(k, {}))} for l, k in zip(idea["legs"], keys)]
+    cross = cross_legs({"legs": legs})
+    if not cross:
+        return {"ok": False, "message": "No live order book for every leg right now. Nothing was placed."}
+    prof = profile(cross)
+    if prof["max_loss"] is None or prof["max_profit"] is None:
+        return {"ok": False, "message": "Live prices give unlimited risk. Nothing was placed."}
+    if prof["max_loss"] > p["max_loss"] * (1 + REAL_MAX_RISK_DRIFT) + 0.05:
+        q = idea["lot"] * p["lots"]
+        return {"ok": False, "message": (f"Prices moved: max risk is now ₹{prof['max_loss'] * q:,.0f} against "
+                                         f"₹{p['max_loss'] * q:,.0f} in the paper pick. Nothing was placed.")}
+    lots = min(p["lots"], tq.size_position(prof["max_loss"], idea["lot"], tq.load_plan(), None)["lots"])
+    if lots < 1:
+        return {"ok": False, "message": "Over the risk budget at live prices. Nothing was placed."}
+    prop = _propose(order_mgr, idea, cross, prof, lots)
+    if prop.status.value != "pending":
+        return {"ok": False, "message": f"Not placed: {prop.error or prop.status.value}."}
+    res = approval.approve(order_mgr, kite, prop.proposal_id, "limit", "calm", 300)
+    if res["ok"]:
+        p["real_pid"] = prop.proposal_id
+        book[paper_pid] = p
+        _save_paper(book)
+        try:
+            from scanner import forward_log
+            forward_log.mark_taken(paper_pid)
+        except Exception as e:
+            logger.warning(f"Forward log: real placement not flagged: {e}")
+    q = idea["lot"] * lots
+    prices = ", ".join(f"{'BUY' if l['side'] == 'B' else 'SELL'} {l['tradingsymbol']} @ {l['price']:.2f}" for l in cross)
+    return {"ok": res["ok"], "real_pid": prop.proposal_id,
+            "message": (f"REAL TRADE from {paper_pid} · {idea.get('play') or ''} · {idea['symbol']} {idea['strategy']} · {lots} lot (MIS)\n"
+                        f"{prices}\nMax risk ₹{prof['max_loss'] * q:,.0f} · max profit ₹{prof['max_profit'] * q:,.0f}. "
+                        f"Squared off by 15:15 at the latest.\n{res['message']}")}
 
 
 # ── Ideas ────────────────────────────────────────────────────────
@@ -86,7 +231,8 @@ def report_ideas(today: date) -> tuple[list[dict], str | None]:
     except Exception as e:
         logger.warning(f"Could not read {best[1].name}: {e}")
         return [], None
-    keep = [i for i in ideas if _days_left(i.get("expiry"), today) >= MIN_DAYS_TO_EXPIRY]
+    keep = [{**i, "source": i.get("source") or "report"} for i in ideas
+            if _days_left(i.get("expiry"), today) >= MIN_DAYS_TO_EXPIRY]
     return keep, best[1].name
 
 
@@ -283,6 +429,13 @@ def _spot_key(sym: str) -> str:
     return ":".join(oc.SPOT_SYMBOLS.get(sym, ("NSE", sym)))
 
 
+def picks_mode() -> str:
+    """automation.picks_mode: "paper" (default) = no order, no Approve button, tracked in the forward log;
+    "live" = proposals with Approve."""
+    v = str((tq.load_plan().get("automation") or {}).get("picks_mode", "paper")).lower()
+    return "live" if v == "live" else "paper"
+
+
 def max_lots_setting() -> int | None:
     v = (tq.load_plan().get("automation") or {}).get("picks_max_lots")
     return int(v) if v else None
@@ -302,7 +455,7 @@ def cross_legs(idea: dict) -> list[dict] | None:
     return out
 
 
-def message(idea: dict, cross: list[dict], prof: dict, lots: int, pid: str, warnings: str) -> str:
+def message(idea: dict, cross: list[dict], prof: dict, lots: int, pid: str, warnings: str, paper: bool = False) -> str:
     from scanner.trail_stop import INITIAL_STOP_FRACTION, LADDER
     q = idea["lot"] * lots
     legs = "\n".join(f"  {'BUY ' if l['side'] == 'B' else 'SELL'} {l['tradingsymbol']} @ {l['price']:.2f}" for l in cross)
@@ -312,7 +465,8 @@ def message(idea: dict, cross: list[dict], prof: dict, lots: int, pid: str, warn
     v, e = idea["vol"], idea["edge"]
     ladder = ", ".join(f"+{a:.0%}→lock {b:.0%}" for a, b in reversed(LADDER))
     lines = [
-        f"9:30 PICK · {idea['symbol']} {idea['strategy']} · exp {idea['expiry']}",
+        f"{'PAPER PICK (no order placed)' if paper else 'PICK'} · {idea.get('play') or play_name(idea)}",
+        f"{idea['symbol']} {idea['strategy']} · exp {idea['expiry']}",
         f"{lots} lot{'s' if lots > 1 else ''} × {idea['lot']} = {q} qty",
         legs,
         f"MAX RISK {ml}   ·   MAX PROFIT {mp}",
@@ -320,29 +474,41 @@ def message(idea: dict, cross: list[dict], prof: dict, lots: int, pid: str, warn
         f"POP {idea['pop']}% (market {idea['pop_market']}%) · EV ₹{idea['ev_net'] * q:,.0f} after costs",
         f"Setup {idea.get('setup') or '–'} · backtest {e['grade']} · IV {v.get('atm_iv')}% vs RV {v.get('rv20')}% ({v.get('signal')})",
         f"Stop: starts at −₹{INITIAL_STOP_FRACTION * (prof['max_loss'] or 0) * q:,.0f}, trails up ({ladder} of max profit), "
-        "auto-exit after 2 checks.",
+        + ("replayed on daily 15:25 prices." if paper else "auto-exit after 2 checks."),
     ]
     if idea.get("thesis"):
         lines.append(f"Why: {idea['thesis']}")
     if idea.get("invalidation"):
         auto = idea.get("invalid_below") or idea.get("invalid_above")
         lines.append(f"Wrong if: {idea['invalidation']}"
-                     + (" (closed automatically if so at 15:20)" if auto else ""))
+                     + (" (closed automatically if so at 15:20)" if auto and not paper else ""))
     if warnings:
         lines.append(f"Note: {warnings}")
-    lines.append(f"Limit orders at the prices above. Approve within {PICK_TTL_SEC // 60} min. ID {pid}")
+    if paper:
+        lines.append(f"Paper trade at the prices above: valued at 15:15 (same-day close) and, for comparison, "
+                     f"held to expiry. Report after 15:15; totals in /forward. "
+                     f"Tap Place for real (until {REAL_UNTIL_MIN // 60}:{REAL_UNTIL_MIN % 60:02d}) to send it to Kite "
+                     f"at live prices as MIS. ID {pid}")
+    else:
+        lines.append(f"Limit orders at the prices above. Approve within {PICK_TTL_SEC // 60} min. ID {pid}")
     return "\n".join(lines)
 
 
-def run(kite, order_mgr, send, today: date | None = None, force: bool = False) -> dict:
-    """Price ideas and send the picks. `send(text, buttons)` posts to Telegram."""
-    from scanner.options_chain import today_ist
+def run(kite, order_mgr, send, today: date | None = None, force: bool = False, slot: str | None = None) -> dict:
+    """Price ideas and send the picks. `send(text, buttons)` posts to Telegram. Runs at each of the day's
+    pick times (9:30, 11:00, 13:00 by default); later runs add new paper trades only up to the daily cap,
+    never a second one on an index or stock already picked today."""
+    from scanner.options_chain import now_ist, today_ist
     from scanner.trade_quality import profile
     today = today or today_ist()
-    if not force and _last_run.get("day") == today:
+    now = now_ist()
+    slot = slot or (f"{now:%H:%M}" if force else current_slot(now))
+    if slot is None or (not force and (today, slot) in _slots_done):
         return _last_run
+    _slots_done.add((today, slot))                # claimed now, so a slow run is never repeated
+    first_run = not any(d == today for d, _ in _slots_done - {(today, slot)})
     _last_run.clear()
-    _last_run.update(day=today, sent=[])          # claimed now, so a slow run is never repeated
+    _last_run.update(day=today, slot=slot, sent=[])
     ideas, source = report_ideas(today)
     origin = f"evening report {source}" if source else None
     if not ideas:
@@ -350,22 +516,45 @@ def run(kite, order_mgr, send, today: date | None = None, force: bool = False) -
         origin = f"rules from {source}" if source else "no level scan"
     result = {"day": today, "origin": origin, "ideas": len(ideas), "sent": [], "skipped": []}
     if not ideas:
-        send(f"9:30 picks: no ideas to price ({origin}). Nothing to approve today.", None)
+        if first_run or force:
+            send(f"{slot} picks: no ideas to price ({origin}). Nothing to trade.", None)
         _last_run.update(result)
         return result
     priced = tq.evaluate_ideas(kite, ideas, today)
+    sent_ids: dict[str, str] = {}
+    post_skip: dict[str, str] = {}
+    paper = picks_mode() == "paper"
+    result["mode"] = "paper" if paper else "live"
+    result["slot"] = slot
+    if not paper and not first_run and not force:
+        return result                          # live proposals: morning run only
+    earlier = _picked_today(today) if paper else []
+    cap_left = int((tq.load_plan().get("risk") or {}).get("max_open_positions", 3)) - len(earlier)
+    taken_syms = {e["idea"]["symbol"] for e in earlier}
+
+    def _post(idea, reason):
+        post_skip[idea.get("id")] = reason
+        result["skipped"].append((idea["symbol"], idea["strategy"], reason))
+
     for idea in priced["ideas"]:
+        idea["play"] = play_name(idea)
         if not idea.get("selected"):
             result["skipped"].append((idea.get("symbol"), idea.get("strategy"), idea.get("skip_reason")))
             continue
+        if paper and idea.get("symbol") in taken_syms:
+            _post(idea, "already paper-traded today")
+            continue
+        if paper and cap_left <= 0:
+            _post(idea, "daily cap of paper trades reached")
+            continue
         cross = cross_legs(idea)
         if not cross:
-            result["skipped"].append((idea["symbol"], idea["strategy"], "no live order book"))
+            _post(idea, "no live order book")
             continue
         prof = profile(cross)
         lots = idea["size"]["lots"]
         if prof["max_loss"] is None:
-            result["skipped"].append((idea["symbol"], idea["strategy"], "unlimited risk"))
+            _post(idea, "unlimited risk")
             continue
         # Recheck size at the crossing prices (they are worse than mid).
         lots = min(lots, tq.size_position(prof["max_loss"], idea["lot"], tq.load_plan(), priced.get("vix"))["lots"])
@@ -373,39 +562,48 @@ def run(kite, order_mgr, send, today: date | None = None, force: bool = False) -
         if cap:
             lots = min(lots, cap)
         if lots < 1:
-            result["skipped"].append((idea["symbol"], idea["strategy"], "over the risk budget at fill prices"))
+            _post(idea, "over the risk budget at fill prices")
             continue
-        qty = idea["lot"] * lots
-        prop = order_mgr.create_proposal(
-            underlying=idea["symbol"], strategy=STRATEGY_KEY.get(idea["strategy"].split(" (")[0], "spread"),
-            legs=[{"tradingsymbol": l["tradingsymbol"], "exchange": l["exchange"],
-                   "transaction_type": "BUY" if l["side"] == "B" else "SELL", "quantity": qty,
-                   "price": l["price"], "order_type": "LIMIT"} for l in cross],
-            regime=priced.get("regime", ""), direction=idea.get("direction", "neutral"), expiry=idea["expiry"],
-            spot=idea["spot"], vix=priced.get("vix") or 0.0,
-            setup_reason=f"setup:{idea.get('setup') or 'none'} {idea.get('thesis', '')}".strip(),
-            lot_size=idea["lot"], max_risk_inr=prof["max_loss"] * qty, num_lots=lots)
+        if paper:
+            book = _load_paper()
+            pid = f"paper-{today:%Y%m%d}-{sum(1 for v in book.values() if v.get('day') == today.isoformat()) + 1}"
+            book[pid] = {"day": today.isoformat(), "lots": lots, "max_loss": prof["max_loss"],
+                         "slot": slot,
+                         "idea": {k: idea.get(k) for k in ("id", "symbol", "expiry", "strategy", "setup", "direction", "play",
+                                                           "lot", "spot", "thesis", "invalidation", "invalid_below",
+                                                           "invalid_above")}
+                         | {"legs": [{k: l.get(k) for k in ("side", "type", "strike", "tradingsymbol", "exchange")}
+                                     for l in idea["legs"]]}}
+            _save_paper(book)
+            send(message(idea, cross, prof, lots, pid, "", paper=True),
+                 [[{"text": f"Place for real ({lots} lot, MIS)", "callback_data": f"real:{pid}"}]])
+            result["sent"].append(pid)
+            sent_ids[idea.get("id")] = pid
+            taken_syms.add(idea["symbol"])
+            cap_left -= 1
+            _last_run["sent"] = result["sent"]
+            continue
+        prop = _propose(order_mgr, idea, cross, prof, lots, priced.get("regime", ""), priced.get("vix") or 0.0)
         if prop.status.value != "pending":
-            result["skipped"].append((idea["symbol"], idea["strategy"], prop.error or prop.status.value))
+            _post(idea, prop.error or prop.status.value)
             continue
-        _meta[prop.proposal_id] = {"symbol": idea["symbol"], "expiry": idea["expiry"], "lot": idea["lot"],
-                                   "lots": lots, "max_profit": prof["max_profit"], "max_loss": prof["max_loss"],
-                                   "entry_net": prof["net"], "invalidation": idea.get("invalidation", ""),
-                                   "invalid_below": idea.get("invalid_below"), "invalid_above": idea.get("invalid_above"),
-                                   "spot_key": _spot_key(idea["symbol"]),
-                                   "kind": "index" if idea["symbol"] in _index_names() else "stock"}
-        _save_meta()
         warn = prop.error.replace("Checklist warnings: ", "checklist: ") if prop.error else ""
         buttons = [[{"text": f"Approve {lots} lot{'s' if lots > 1 else ''} (limit)",
                      "callback_data": f"approve:{prop.proposal_id}:limit"},
                     {"text": "Reject", "callback_data": f"reject:{prop.proposal_id}"}]]
         send(message(idea, cross, prof, lots, prop.proposal_id, warn), buttons)
         result["sent"].append(prop.proposal_id)
+        sent_ids[idea.get("id")] = prop.proposal_id
         _last_run["sent"] = result["sent"]
-    if not result["sent"]:
+    try:
+        from scanner import forward_log
+        forward_log.record(today, priced, origin, sent_ids, post_skip, slot=slot)
+    except Exception as e:
+        logger.warning(f"Forward log not written: {e}")
+    if not result["sent"] and (first_run or force):
         reasons = "; ".join(f"{s} {st}: {r}" for s, st, r in result["skipped"][:6])
         from scanner.sessions import quiet
-        quiet(send, f"9:30 picks: {len(priced['ideas'])} ideas priced ({origin}), none worth taking. "
+        quiet(send, f"{slot} picks: {len(priced['ideas'])} ideas priced ({origin}), none worth taking. "
                     f"Standing aside. Top reasons: {reasons}")
     _last_run.update(result)
     return result
@@ -419,6 +617,11 @@ def _index_names() -> set[str]:
 def on_placed(kite, order_mgr, pid: str) -> str | None:
     """After an approved pick is placed: start its trailing stop. Returns a line for the user, or None."""
     from scanner import trail_stop
+    try:
+        from scanner import forward_log
+        forward_log.mark_taken(pid)
+    except Exception as e:
+        logger.warning(f"Forward log: approval not flagged: {e}")
     _load_meta()
     meta = _meta.pop(pid, None)
     _save_meta()
@@ -438,4 +641,5 @@ def is_pick(pid: str) -> bool:
 
 def due(now) -> bool:
     m = now.hour * 60 + now.minute
-    return RUN_FROM_MIN <= m <= RUN_UNTIL_MIN and tq.is_trading_day(now.date()) and _last_run.get("day") != now.date()
+    s = current_slot(now)
+    return bool(s) and tq.is_trading_day(now.date()) and (now.date(), s) not in _slots_done

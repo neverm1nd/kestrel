@@ -230,10 +230,19 @@ def setUpModule():
     _meta_dir = tempfile.TemporaryDirectory()
     _meta_patch = mock.patch.object(mp, "META_FILE", Path(_meta_dir.name) / "pick_meta.json")
     _meta_patch.start()
+    from scanner import forward_log
+    global _fwd_patch
+    _fwd_patch = mock.patch.object(forward_log, "DB_FILE", Path(_meta_dir.name) / "forward.db")
+    _fwd_patch.start()
+    global _paper_patch
+    _paper_patch = mock.patch.object(mp, "PAPER_FILE", Path(_meta_dir.name) / "paper.json")
+    _paper_patch.start()
 
 
 def tearDownModule():
     _meta_patch.stop()
+    _fwd_patch.stop()
+    _paper_patch.stop()
     _meta_dir.cleanup()
 
 
@@ -286,7 +295,8 @@ class Picks(unittest.TestCase):
 
         om = SimpleNamespace(create_proposal=create_proposal)
         plan = {"account": {"capital_allocated": 500000}, "risk": {"max_risk_per_trade_pct": 2,
-                "max_risk_per_trade_inr": 10000, "max_lots_per_position": 2}, "regimes": {}}
+                "max_risk_per_trade_inr": 10000, "max_lots_per_position": 2}, "regimes": {},
+                "automation": {"picks_mode": "live"}}
         with mock.patch.object(mp, "report_ideas", return_value=([{"id": "x"}], "2026-12-04_ideas.json")), \
                 mock.patch.object(mp.tq, "evaluate_ideas", return_value=self._priced()), \
                 mock.patch.object(mp.tq, "load_plan", return_value=plan):
@@ -304,6 +314,32 @@ class Picks(unittest.TestCase):
         self.assertTrue(mp.is_pick("pp1"))
         mp._meta.clear()
 
+    def test_paper_mode_sends_no_proposal_and_no_buttons(self):
+        sent = []
+        plan = {"account": {"capital_allocated": 500000}, "risk": {"max_risk_per_trade_pct": 2,
+                "max_risk_per_trade_inr": 10000, "max_lots_per_position": 2}, "regimes": {},
+                "automation": {"picks_mode": "paper", "picks_max_lots": 1}}
+
+        def no_orders(**kw):
+            raise AssertionError("paper mode must not create a proposal")
+
+        with mock.patch.object(mp, "report_ideas", return_value=([{"id": "x"}], "f")), \
+                mock.patch.object(mp.tq, "evaluate_ideas", return_value=self._priced()), \
+                mock.patch.object(mp.tq, "load_plan", return_value=plan):
+            res = mp.run(object(), SimpleNamespace(create_proposal=no_orders),
+                         lambda t, b=None, silent=False: sent.append((t, b)), today=date(2026, 12, 7), force=True)
+        self.assertEqual((res["mode"], res["sent"]), ("paper", ["paper-20261207-1"]))
+        text, buttons = sent[0]
+        self.assertTrue(text.startswith("PAPER PICK (no order placed)"))
+        self.assertIn("/forward", text)
+        self.assertEqual(buttons[0][0]["callback_data"], "real:paper-20261207-1")
+        self.assertIn("Place for real", buttons[0][0]["text"])
+        saved = mp._load_paper()["paper-20261207-1"]
+        self.assertEqual((saved["day"], saved["lots"], saved["idea"]["legs"][0]["tradingsymbol"]),
+                         ("2026-12-07", 1, "NIFTY26D1525800CE"))
+        self.assertFalse(mp.is_pick("paper-20261207-1"))
+        self.assertEqual(mp.picks_mode(), mp.picks_mode())          # reads the plan without error
+
     def test_run_says_when_nothing_qualifies(self):
         sent = []
         priced = {"ideas": [{"symbol": "TCS", "strategy": "x", "selected": False, "skip_reason": "EV not positive"}]}
@@ -314,6 +350,7 @@ class Picks(unittest.TestCase):
 
     def test_due_window(self):
         mp._last_run.clear()
+        mp._slots_done.clear()
         self.assertTrue(mp.due(datetime(2026, 12, 7, 9, 30)))
         self.assertFalse(mp.due(datetime(2026, 12, 7, 9, 29)))
         self.assertFalse(mp.due(datetime(2026, 12, 5, 9, 31)))   # Saturday
@@ -337,7 +374,7 @@ class Settings(Temp):
 
         plan = {"account": {"capital_allocated": 500000}, "risk": {"max_risk_per_trade_pct": 5,
                 "max_risk_per_trade_inr": 50000, "max_lots_per_position": 2}, "regimes": {},
-                "automation": {"picks_max_lots": 1}}
+                "automation": {"picks_max_lots": 1, "picks_mode": "live"}}
         with mock.patch.object(mp, "report_ideas", return_value=([{"id": "x"}], "f")), \
                 mock.patch.object(mp.tq, "evaluate_ideas", return_value=priced), \
                 mock.patch.object(mp.tq, "load_plan", return_value=plan):

@@ -3,7 +3,7 @@ Telegram link for Kestrel. Sends updates and trade proposals with Approve /
 Reject buttons. Orders go out only after you tap Approve, and only for your
 chat ID. At 9:30 on trading days it sends the morning picks (scanner/morning_picks.py);
 approved picks are then trailed by scanner/trail_stop.py.
-Commands: /health /status /positions /picks /trail /stop /help. Unlocking stays on the dashboard.
+Commands: /health /status /positions /picks /trail /forward /stop /help. Unlocking stays on the dashboard.
 """
 from __future__ import annotations
 
@@ -247,6 +247,14 @@ def _on_callback(action: str, arg: str) -> str:
         from scanner import portfolio_watch
         return _in_background(lambda: portfolio_watch.flatten_now(_kite(), order_mgr),
                               "Flattening now: shorts first, each confirmed. The result follows.")
+    if action == "real":
+        from scanner import morning_picks
+        return _in_background(lambda: morning_picks.place_real(_kite(), order_mgr, arg)["message"],
+                              f"Placing {arg} for real at live prices (MIS). The result follows.")
+    if action == "eodnow":
+        from scanner import eod_squareoff
+        return _in_background(lambda: eod_squareoff.close_now(_kite(), order_mgr, arg, today_ist()),
+                              f"Closing {arg} options now: shorts first, each confirmed. The result follows.")
     if action == "cancelflat":
         from scanner import portfolio_watch
         return portfolio_watch.cancel_auto_flatten()
@@ -268,7 +276,7 @@ def _on_callback(action: str, arg: str) -> str:
 def _on_command(text: str) -> str | None:
     if text in ("/start", "/help"):
         return ("Commands: /health (is Kestrel connected to Kite), /status (today's P&L and limit), /positions, "
-                "/picks (price ideas now and send picks), /trail (trailing stops), "
+                "/picks (price ideas now and send picks), /trail (trailing stops), /forward (forward test of the picks), "
                 "/stop (lock new entries for today), /test (sample proposal, no order), /help. Unlock on the dashboard.")
     if text == "/health":
         from scanner import connection_watch as cw
@@ -284,6 +292,9 @@ def _on_command(text: str) -> str | None:
     if text == "/trail":
         from scanner import trail_stop
         return trail_stop.status_text()
+    if text == "/forward":
+        from scanner import forward_log
+        return forward_log.report_text()
     if text == "/picks":
         threading.Thread(target=_run_picks, kwargs={"force": True}, daemon=True).start()
         return "Pricing ideas now. Picks follow in a minute or two."
@@ -452,6 +463,26 @@ def _watch(bot: _Bot) -> None:
                              silent=c["known"])
         except Exception as e:
             logger.warning(f"Journal sync: {e}")
+        try:
+            from scanner import eod_squareoff
+            om = _ctx["order_mgr"]() if callable(_ctx["order_mgr"]) else _ctx["order_mgr"]
+            eod_squareoff.tick(_kite(), om, bot.send)
+        except Exception as e:
+            logger.warning(f"Square-off: {e}")
+        try:
+            from scanner import forward_log
+            now = now_ist()
+            report = forward_log.tick(_kite(), now.replace(tzinfo=None), _sent_today)
+            if report:
+                bot.send(report)
+            key = f"{now.date()}-fwdweekly"
+            if now.weekday() == 4 and now.hour * 60 + now.minute >= 15 * 60 + 45 and key not in _sent_today:
+                _sent_today.add(key)
+                if forward_log.stats()["ideas"]:
+                    from scanner.sessions import quiet
+                    quiet(bot.send, forward_log.report_text())
+        except Exception as e:
+            logger.warning(f"Forward log: {e}")
         try:
             from scanner import portfolio_watch
             rk = _ctx["risk"]

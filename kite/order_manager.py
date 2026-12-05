@@ -30,6 +30,12 @@ from kiteconnect import KiteConnect
 logger = logging.getLogger(__name__)
 
 
+
+# Kestrel's own entries are intraday (MIS) since 2026-12-07: every NSE/BSE option position is closed by 15:15
+# and MCX options 15 minutes before the MCX close (scanner/eod_squareoff.py), and Zerodha squares off any MIS
+# position left after that. Exits always use the product of the position being closed (kite/safe_exit.py).
+ENTRY_PRODUCT = "MIS"
+
 class OrderStatus(str, Enum):
     PENDING = "pending"           # Awaiting user approval
     APPROVED = "approved"         # User approved, ready to place
@@ -51,7 +57,7 @@ class OrderLeg:
     order_type: str = "LIMIT"        # LIMIT or MARKET
     price: float = 0.0
     trigger_price: float = 0.0
-    product: str = "NRML"            # NRML for F&O overnight
+    product: str = "MIS"             # intraday: Kestrel's trades are closed the same day (see ENTRY_PRODUCT)
     tag: str = ""                     # For tracking
 
     # Filled by Kite after placement
@@ -221,7 +227,7 @@ class OrderManager:
                 quantity=leg.get("quantity", lot_size * num_lots),
                 order_type=leg.get("order_type", "LIMIT"),
                 price=leg.get("price", 0),
-                product=leg.get("product", "NRML"),
+                product=leg.get("product", ENTRY_PRODUCT),
                 tag=f"STS-{proposal_id}",
             )
             order_legs.append(ol)
@@ -416,7 +422,7 @@ class OrderManager:
         """
         from kite.safe_exit import close_legs
         filled = [{"tradingsymbol": l.tradingsymbol, "exchange": l.exchange,
-                   "transaction_type": l.transaction_type, "quantity": l.filled_quantity}
+                   "transaction_type": l.transaction_type, "quantity": l.filled_quantity, "product": l.product}
                   for l in legs if l.filled_quantity > 0]
         if not filled:
             return "nothing had filled"
@@ -622,6 +628,7 @@ class OrderManager:
         order_type: str = "MARKET",
         exchange: str = "NFO",
         tag: str = "STS-EXIT",
+        product: str = "NRML",
     ) -> dict:
         """
         Place an exit order for an existing position.
@@ -640,7 +647,7 @@ class OrderManager:
                 quantity=quantity,
                 order_type=order_type,
                 price=price if order_type == "LIMIT" else None,
-                product="NRML",
+                product=product,
                 tag=tag,
             )
             logger.info(f"Exit order placed: {transaction_type} {tradingsymbol} (ID: {order_id})")

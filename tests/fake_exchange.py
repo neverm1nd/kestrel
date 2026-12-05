@@ -4,8 +4,11 @@
 class Exchange:
     VARIETY_REGULAR = "regular"
 
-    def __init__(self, net=None, book=None, unfilled=(), reject=(), partial=None):
+    def __init__(self, net=None, book=None, unfilled=(), reject=(), partial=None, products=None, exchanges=None):
+        self.exchanges = dict(exchanges or {})  # symbol -> exchange (default NFO)
         self.net = dict(net or {})
+        self.products = dict(products or {})  # symbol -> product of its position (default NRML)
+        self.order_products = []              # product of every order placed
         self.book = dict(book or {})          # symbol -> (bid, ask)
         self.unfilled = set(unfilled)         # these never fill (rest OPEN until cancelled)
         self.reject = set(reject)             # these are refused at placement
@@ -15,7 +18,9 @@ class Exchange:
 
     # Kite API surface
     def positions(self):
-        return {"net": [{"tradingsymbol": s, "quantity": q, "pnl": 0.0, "m2m": 0.0} for s, q in self.net.items()]}
+        return {"net": [{"tradingsymbol": s, "quantity": q, "pnl": 0.0, "m2m": 0.0,
+                         "product": self.products.get(s, "NRML"), "exchange": self.exchanges.get(s, "NFO")}
+                        for s, q in self.net.items()]}
 
     def quote(self, keys):
         out = {}
@@ -41,8 +46,11 @@ class Exchange:
         return []
 
     # used by FakeOM
-    def submit(self, sym, side, qty, price):
+    def submit(self, sym, side, qty, price, product="NRML"):
         self.calls.append((sym, side, qty))
+        self.order_products.append(product)
+        if self.net.get(sym) and product != self.products.get(sym, "NRML"):
+            raise AssertionError(f"{sym}: closing order product {product} differs from the position's")
         if sym in self.reject:
             return False, "rejected"
         oid = f"o{len(self.orders) + 1}"
@@ -70,7 +78,7 @@ class FakeOM:
         return self.proposals
 
     def place_exit_order(self, tradingsymbol, transaction_type, quantity, price=0.0, order_type="MARKET",
-                         exchange="NFO", tag=""):
+                         exchange="NFO", tag="", product="NRML"):
         assert order_type == "LIMIT", "exits must not use MARKET orders"
-        ok, r = self.ex.submit(tradingsymbol, transaction_type, quantity, price)
+        ok, r = self.ex.submit(tradingsymbol, transaction_type, quantity, price, product)
         return {"success": True, "order_id": r} if ok else {"success": False, "error": r}

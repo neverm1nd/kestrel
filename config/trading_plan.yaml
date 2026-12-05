@@ -243,10 +243,15 @@ behavioral_rules:
 
 # ── Automation ──────────────────────────────────────────────────
 automation:
-  morning_picks: true                # 9:30 picks on Telegram (nothing placed without Approve)
+  morning_picks: true                # 9:30 picks on Telegram
+  picks_mode: paper                  # paper = no order and no Approve button, tracked in /forward (forward log);
+                                     # live = proposals with Approve. Paper since 2026-12-07: the option backtest
+                                     # (data/backtest/options_20261206) found no edge after costs.
+  picks_times: ["09:30", "11:00", "13:00"]   # pick runs; later runs add trades up to max_open_positions a day,
+                                     # never a second one on the same index or stock (paper mode only)
   picks_max_lots: 1                  # start small: cap each pick at 1 lot; raise once fills look right
   engine_proposals: false            # older 30-minute NIFTY/BANKNIFTY engine proposals (one source only)
-  require_edge: true                 # pick only with a backtest-supported setup or clearly mispriced options
+  require_edge: false                # (paper: off, so the best positive-EV idea is paper-traded daily) pick only with a backtest-supported setup or clearly mispriced options
                                      # (debit when IV is cheap vs realised, credit when rich); else stand aside
 
 # ── Kite API Settings ───────────────────────────────────────────

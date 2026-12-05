@@ -404,8 +404,9 @@ def run(kite, order_mgr, send, today: date | None = None, force: bool = False) -
         _last_run["sent"] = result["sent"]
     if not result["sent"]:
         reasons = "; ".join(f"{s} {st}: {r}" for s, st, r in result["skipped"][:6])
-        send(f"9:30 picks: {len(priced['ideas'])} ideas priced ({origin}), none worth taking. "
-             f"Standing aside. Top reasons: {reasons}", None)
+        from scanner.sessions import quiet
+        quiet(send, f"9:30 picks: {len(priced['ideas'])} ideas priced ({origin}), none worth taking. "
+                    f"Standing aside. Top reasons: {reasons}")
     _last_run.update(result)
     return result
 

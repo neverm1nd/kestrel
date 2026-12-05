@@ -260,7 +260,8 @@ def tick(kite, order_mgr, notify, now: datetime | None = None, today: date | Non
             peak = max(rec["peak"], pnl)
             stop = ladder_stop(peak, rec["max_profit"], rec["max_loss"], rec["stop"])
             if stop > rec["stop"] + 1e-9:
-                notify(f"STOP MOVED · {rec['symbol']} {rec['strategy']} ({pid})\n"
+                from scanner.sessions import quiet
+                quiet(notify, f"STOP MOVED · {rec['symbol']} {rec['strategy']} ({pid})\n"
                        f"P&L ₹{pnl * q:,.0f}, peak ₹{peak * q:,.0f}. New stop ₹{stop * q:,.0f} "
                        f"({stage_name(stop, rec['max_profit'], rec['max_loss'])}).")
                 events.append({"pid": pid, "event": "stop_moved", "stop": stop})

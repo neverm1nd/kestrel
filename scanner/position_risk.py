@@ -47,6 +47,8 @@ def position_row(pos: dict, inst: dict, spot: float | None, now) -> dict:
         "ltp": ltp,
         "pnl": round(pos.get("pnl") or 0.0, 2),
         "day_pnl": round(day_pnl(pos), 2),
+        "kind": "option",
+        "exchange": pos.get("exchange", "NFO"),
         "spot": spot,
         "distance_pct": round((k - spot) / spot * 100, 2) if spot else None,
         "iv": round(iv, 1) if iv else None,
@@ -63,13 +65,22 @@ def day_pnl(pos: dict) -> float:
     return float(v if v is not None else (pos.get("pnl") or 0.0))
 
 
+def other_row(pos: dict) -> dict:
+    qty = pos.get("quantity", 0)
+    return {"tradingsymbol": pos["tradingsymbol"], "exchange": pos.get("exchange", ""), "kind": "other",
+            "side": "SHORT" if qty < 0 else "LONG", "quantity": qty,
+            "pnl": round(pos.get("pnl") or 0.0, 2), "day_pnl": round(day_pnl(pos), 2),
+            "delta_units": None, "itm_chance_pct": None}
+
+
 def summary(rows: list[dict], total_pnl: float, limit: float) -> dict:
     used = round(-total_pnl / limit * 100, 1) if limit and total_pnl < 0 else 0.0
     net_delta = round(sum(r["delta_units"] or 0 for r in rows), 1)
     worst = min(rows, key=lambda r: r["pnl"], default=None)
     return {"total_pnl": round(total_pnl, 2), "limit": limit, "limit_used_pct": used,
             "breached": bool(limit) and total_pnl <= -limit,
-            "net_delta_units": net_delta, "open_options": len(rows),
+            "net_delta_units": net_delta, "open_options": sum(1 for r in rows if r.get("kind") == "option"),
+            "open_positions": len(rows),
             "worst_position": worst["tradingsymbol"] if worst else None}
 
 
@@ -85,6 +96,7 @@ def build_snapshot(kite, instruments: list[dict], net: list[dict], limit: float,
             continue
         inst = by_symbol.get(pos["tradingsymbol"])
         if not inst or inst.get("instrument_type") not in ("CE", "PE"):
+            rows.append(other_row(pos))     # MCX, futures, anything else: P&L only, no option maths
             continue
         name = inst["name"]
         if name not in spots:

@@ -61,10 +61,9 @@ case "${1:-check}" in
     find "$LOG" -size +5M -exec sh -c 'tail -n 20000 "$1" > "$1.tmp" && mv "$1.tmp" "$1"' _ {} \; 2>/dev/null
     ;;
   morning)
+    # Only when Kestrel itself is down: otherwise Kestrel sends the single 9:00 pre-open message.
     h=$(health)
-    if [ -z "$h" ]; then tg "Daily check: Kestrel is not answering. It will be restarted automatically."
-    elif echo "$h" | grep -q '"status": *"online"'; then tg "Daily check: Kestrel is running and connected to Kite."
-    else tg "Daily check: Kestrel is running but not connected to Kite. Log in from the dashboard."; fi
+    if [ -z "$h" ]; then tg "Daily check: Kestrel is not answering. It will be restarted automatically."; fi
     ;;
   status)
     minutes=${2:-15}

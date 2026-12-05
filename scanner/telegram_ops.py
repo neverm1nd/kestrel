@@ -85,10 +85,11 @@ class _Bot:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.loads(r.read())
 
-    def send(self, text: str, buttons: list | None = None) -> bool:
+    def send(self, text: str, buttons: list | None = None, silent: bool = False) -> bool:
+        """silent: deliver without a notification sound (routine messages)."""
         if _pending:
             self._flush_pending()
-        ok = self._post(text, buttons)
+        ok = self._post(text, buttons, silent)
         if not ok and not buttons:  # approval prompts are not queued: a late one would mislead
             _pending.append((datetime.now().strftime("%H:%M"), text))
         return ok
@@ -101,8 +102,10 @@ class _Bot:
                 return
             _pending.popleft()
 
-    def _post(self, text: str, buttons: list | None = None) -> bool:
+    def _post(self, text: str, buttons: list | None = None, silent: bool = False) -> bool:
         payload = {"chat_id": self.chat_id, "text": text[:4000], "disable_web_page_preview": True}
+        if silent:
+            payload["disable_notification"] = True
         if buttons:
             payload["reply_markup"] = {"inline_keyboard": buttons}
         try:
@@ -383,7 +386,6 @@ def _market_hours(now: datetime) -> bool:
 
 
 def _watch(bot: _Bot) -> None:
-    last_hour = None
     while True:
         time.sleep(60)
         try:
@@ -421,7 +423,8 @@ def _watch(bot: _Bot) -> None:
             if jn is not None and _kite() is not None and now.weekday() < 5 and 9 * 60 + 15 <= now.hour * 60 + now.minute <= 16 * 60:
                 for c in journal_sync.sync(_kite(), jn, now.replace(tzinfo=None)):
                     bot.send(f"Journal: trade {c['id']} closed, P&L "
-                             + (f"₹{c['pnl']:,.0f}." if c["known"] else "unknown: enter it from Kite."))
+                             + (f"₹{c['pnl']:,.0f}." if c["known"] else "unknown: enter it from Kite."),
+                             silent=c["known"])
         except Exception as e:
             logger.warning(f"Journal sync: {e}")
         try:
@@ -451,13 +454,10 @@ def _watch(bot: _Bot) -> None:
                 _sent_today.add(f"{day}-lock")
                 bot.send("Daily loss lock engaged. New entries blocked for today. Exits still allowed.")
             if _market_hours(now):
-                if last_hour != now.hour:
-                    last_hour = now.hour
-                    bot.send("Hourly update\n" + _status_text())
+                # The hourly P&L/limit lines now ride on the hourly health message (connection_watch).
                 _engine_check(bot)
-            if now.hour == 9 and now.minute < 5 and f"{day}-brief" not in _sent_today and now.weekday() < 5:
-                _sent_today.add(f"{day}-brief")
-                bot.send("Morning brief\n" + _status_text() + "\nUse the Pro Tools tab for the expiry read.")
+            # (The 9:00 morning brief is now part of the single pre-open message from connection_watch.)
+            _day_summaries(bot, now)
         except Exception as e:
             logger.warning(f"Telegram watcher error: {e}")
 
@@ -482,9 +482,108 @@ def _should_announce_online() -> bool:
     return True
 
 
-def send_alert(text: str) -> bool:
+def send_alert(text: str, buttons: list | None = None, silent: bool = False) -> bool:
     """Send a plain message to your chat if the bot is running. Used by other watchers."""
-    return bool(_bot and _bot.send(text))
+    return bool(_bot and _bot.send(text, buttons, silent))
+
+
+# ── Hourly gate, pre-open lines and day summaries ───────────────
+
+def _net_rows() -> list[dict] | None:
+    kite = _kite()
+    if kite is None:
+        return None
+    try:
+        return (kite.positions() or {}).get("net", []) or []
+    except Exception:
+        return None
+
+
+def _hourly_due(now: datetime) -> bool:
+    """Hourly message only while you hold a position, and only inside its market's hours."""
+    from scanner import sessions
+    net = _net_rows()
+    if not net or not sessions.open_positions(net):
+        return False
+    _, end = sessions.window(now.date(), net)
+    return now.hour * 60 < end
+
+
+def _premarket_lines() -> str:
+    lines = [_status_text()]
+    if _automation("morning_picks", True):
+        lines.append("9:30 picks: on (Kite login needed).")
+    net = _net_rows()
+    if net:
+        from scanner import sessions
+        held = sessions.open_positions(net)
+        if held:
+            lines.append(f"Positions carried from before: {len(held)}.")
+    return "\n".join(lines)
+
+
+def summary_text(title: str, net: list[dict], risk, journal, today_iso: str) -> str:
+    from scanner import sessions, trail_stop
+    from scanner.position_risk import day_pnl
+    eq = sum(day_pnl(p) for p in net if p.get("exchange") != "MCX")
+    mcx = sum(day_pnl(p) for p in net if p.get("exchange") == "MCX")
+    lines = [title, f"P&L today ₹{eq + mcx:,.0f}" + (f" (F&O ₹{eq:,.0f} · MCX ₹{mcx:,.0f})" if mcx else "")]
+    held = sessions.open_positions(net)
+    if held:
+        lines.append(f"Open now: {len(held)} · " + ", ".join(
+            f"{p['tradingsymbol']} {p['quantity']:+d}" for p in held[:6]) + (" …" if len(held) > 6 else ""))
+    else:
+        lines.append("No open positions.")
+    if journal is not None:
+        try:
+            conn = journal._conn()
+            opened = conn.execute("SELECT COUNT(*) FROM trades WHERE trade_date = ? AND status NOT IN "
+                                  "('cancelled', 'planned')", (today_iso,)).fetchone()[0]
+            closed, cpnl = conn.execute("SELECT COUNT(*), COALESCE(SUM(pnl_net), 0) FROM trades WHERE "
+                                        "status IN ('exited', 'expired') AND substr(exit_ts, 1, 10) = ?",
+                                        (today_iso,)).fetchone()
+            conn.close()
+            if opened or closed:
+                lines.append(f"Kestrel trades: {opened} opened, {closed} closed (₹{cpnl:,.0f}).")
+        except Exception as e:
+            logger.warning(f"Summary journal read failed: {e}")
+    trail = trail_stop.status_text()
+    if not trail.startswith("No positions"):
+        lines.append(trail)
+    if risk is not None:
+        try:
+            r = risk._risk
+            lines.append(f"Week ₹{risk._get_weekly_pnl():,.0f} of −₹{r['max_weekly_loss_inr']:,.0f} · "
+                         f"Month ₹{risk._get_monthly_pnl():,.0f} of −₹{r['max_monthly_loss_inr']:,.0f}")
+        except Exception as e:
+            logger.warning(f"Summary limits read failed: {e}")
+    return "\n".join(lines)
+
+
+def _day_summaries(bot, now: datetime) -> None:
+    """15:35: F&O day summary, if you traded or held F&O today. MCX close (+2 min): MCX summary with the
+    final day P&L, if you traded or held MCX today. Both silent, both only on days with activity."""
+    from scanner import sessions
+    if now.weekday() >= 5:
+        return
+    day = now.date().isoformat()
+    m = now.hour * 60 + now.minute
+    mcx_at = sessions.mcx_close_min(now.date()) + 2
+    due = []
+    if m >= 15 * 60 + 35 and f"{day}-sum-fo" not in _sent_today:
+        due.append(("fo", f"DAY SUMMARY · F&O close {now:%H:%M}"))
+    if m >= mcx_at and f"{day}-sum-mcx" not in _sent_today:
+        due.append(("mcx", f"DAY SUMMARY · MCX close {now:%H:%M}"))
+    if not due:
+        return
+    net = _net_rows()
+    if net is None:
+        return
+    for key, title in due:
+        _sent_today.add(f"{day}-sum-{key}")
+        rows = [p for p in net if (p.get("exchange") == "MCX") == (key == "mcx")]
+        if rows:                         # Kite lists today's closed positions too (quantity 0)
+            bot.send(summary_text(title, net, _ctx["risk"], _ctx.get("journal"), day), silent=True)
 
 
 def start() -> None:
@@ -495,6 +594,13 @@ def start() -> None:
     _bot = _Bot(os.environ["TELEGRAM_BOT_TOKEN"], os.environ["TELEGRAM_CHAT_ID"])
     threading.Thread(target=_poll, args=(_bot,), daemon=True).start()
     threading.Thread(target=_watch, args=(_bot,), daemon=True).start()
+    try:
+        from scanner import connection_watch as cw
+        cw.EXTRA_TEXT = _status_text            # one hourly message: Kite health plus P&L and limit
+        cw.SHOULD_SEND = _hourly_due            # ... and only while a position is open, in its hours
+        cw.PREMARKET_EXTRA = _premarket_lines   # one pre-open message at 9:00
+    except Exception as e:
+        logger.warning(f"Hourly message merge not set: {e}")
     if _should_announce_online():
         _bot.send("Kestrel is online. Send /help for commands.")
     logger.info("Telegram link started")

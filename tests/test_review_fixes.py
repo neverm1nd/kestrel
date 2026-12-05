@@ -302,6 +302,160 @@ class Approval(unittest.TestCase):
         self.assertEqual(calls, ["p"])
 
 
+class RiskReport(unittest.TestCase):
+    """Sent only with open positions, and only when P&L is worse than at the last report sent."""
+
+    def setUp(self):
+        from scanner import portfolio_watch as pw
+        self.pw = pw
+        pw._last_report, pw._last_sent_pnl, pw._last_sent_day = 0.0, None, None
+        self.t = 0.0
+        self.sent = []
+
+    def check(self, pnl, rows=True):
+        self.t += 600
+        snap = {"summary": {"total_pnl": pnl, "breached": False, "limit": 40000, "limit_used_pct": 0,
+                            "net_delta_units": 0},
+                "rows": [{"side": "SHORT", "strike": 100, "type": "PE", "quantity": -65, "pnl": 0,
+                          "distance_pct": 1, "itm_chance_pct": 10}] if rows else [],
+                "updated_at": "2026-12-07T11:00:00"}
+        with mock.patch.object(self.pw, "snapshot", return_value=snap):
+            self.pw.tick(object(), lambda t, b=None: self.sent.append(t) or True, 40000,
+                         now=datetime(2026, 12, 7, 11, 0), clock=lambda: self.t)
+        return len(self.sent)
+
+    def test_rules(self):
+        self.assertEqual(self.check(0, rows=False), 0)      # no positions: nothing
+        self.assertEqual(self.check(-1000), 1)              # first with positions: baseline report
+        self.assertEqual(self.check(-1000), 1)              # unchanged: nothing
+        self.assertEqual(self.check(-1300), 1)              # worse by less than ₹500: nothing
+        self.assertEqual(self.check(2000), 1)               # better: nothing
+        self.assertEqual(self.check(-1600), 2)              # worse by ₹600 than the last report sent
+        self.assertIn("Worse by ₹600", self.sent[-1])
+        self.assertEqual(self.check(-1700), 2)              # compared with -1600 now
+        self.assertEqual(self.check(0, rows=False), 2)      # closed out
+        self.assertEqual(self.check(-200), 3)               # new position: new baseline
+
+
+class HourlyMerged(unittest.TestCase):
+    def test_one_message_with_pnl(self):
+        from scanner import connection_watch as cw
+        cw._hourly_sent.clear()
+        sent = []
+        with mock.patch.object(cw, "EXTRA_TEXT", lambda: "Today: +₹0 · daily loss limit ₹40,000"):
+            cw._hourly(sent.append, datetime(2026, 12, 7, 10, 1), mode="market")
+        self.assertEqual(len(sent), 1)
+        self.assertIn("Kestrel health", sent[0])
+        self.assertIn("daily loss limit", sent[0])
+
+
+class McxAndNotifications(unittest.TestCase):
+    def test_mcx_close_follows_us_dst(self):
+        from datetime import date
+        from scanner import sessions
+        self.assertEqual(sessions.mcx_close_min(date(2026, 12, 7)), 23 * 60 + 55)   # US standard time
+        self.assertEqual(sessions.mcx_close_min(date(2026, 7, 6)), 23 * 60 + 30)    # US daylight time
+
+    def _tick(self, at, has_mcx):
+        from scanner import portfolio_watch as pw
+        pw._last_report, pw._last_sent_pnl, pw._last_sent_day = 0.0, None, None
+        calls, sent = [], []
+        snap = {"summary": {"total_pnl": -500, "breached": False, "limit": 40000, "limit_used_pct": 1,
+                            "net_delta_units": 0},
+                "rows": [{"kind": "other", "side": "LONG", "exchange": "MCX", "tradingsymbol": "CRUDEOIL26DECFUT",
+                          "quantity": 1, "pnl": -500, "day_pnl": -500}],
+                "updated_at": at.isoformat(), "has_mcx": has_mcx}
+
+        def fake_snapshot(kite, limit):
+            calls.append(1)
+            return snap
+        with mock.patch.object(pw, "snapshot", fake_snapshot):
+            pw.tick(object(), lambda t, b=None, silent=False: sent.append((t, silent)) or True, 40000,
+                    now=at, clock=lambda: 10**9)
+        return calls, sent
+
+    def test_watch_runs_to_mcx_close_only_with_mcx(self):
+        calls, sent = self._tick(datetime(2026, 12, 7, 21, 0), has_mcx=True)
+        self.assertEqual(len(sent), 1)
+        self.assertIn("MCX:CRUDEOIL26DECFUT", sent[0][0])
+        self.assertTrue(sent[0][1])                                    # silent
+        calls, sent = self._tick(datetime(2026, 12, 7, 21, 0), has_mcx=False)
+        self.assertEqual(sent, [])
+        calls, sent = self._tick(datetime(2026, 12, 7, 23, 56), has_mcx=True)   # after the MCX close
+        self.assertEqual((calls, sent), ([], []))
+
+    def test_flatten_closes_mcx_options_not_futures(self):
+        from scanner import portfolio_watch as pw
+        from tests.fake_exchange import Exchange, FakeOM
+
+        class McxExchange(Exchange):
+            def positions(self):
+                return {"net": [{"tradingsymbol": s, "quantity": q, "exchange": "MCX", "pnl": 0, "m2m": 0}
+                                for s, q in self.net.items()]}
+        self._sleep, safe_exit.SLEEP = safe_exit.SLEEP, lambda s: None
+        self.addCleanup(setattr, safe_exit, "SLEEP", self._sleep)
+        ex = McxExchange(net={"CRUDEOIL26DEC5000CE": -2, "CRUDEOIL26DEC5200CE": 2, "GOLD26DECFUT": 1})
+        with mock.patch.object(pw, "_instruments", lambda kite: []):
+            msg = pw.flatten(ex, FakeOM(ex))
+        self.assertEqual(ex.calls, [("CRUDEOIL26DEC5000CE", "BUY", 2), ("CRUDEOIL26DEC5200CE", "SELL", 2)])
+        self.assertIn("GOLD26DECFUT", msg)
+
+    def test_hourly_only_with_positions_and_silent(self):
+        from scanner import connection_watch as cw
+        cw._hourly_sent.clear()
+        sent = []
+        notify = lambda t, b=None, silent=False: sent.append(silent)
+        with mock.patch.object(cw, "SHOULD_SEND", lambda now: False):
+            self.assertFalse(cw._hourly(notify, datetime(2026, 12, 7, 22, 1), mode="market"))
+        cw._hourly_sent.clear()
+        with mock.patch.object(cw, "SHOULD_SEND", lambda now: True):
+            self.assertTrue(cw._hourly(notify, datetime(2026, 12, 7, 22, 1), mode="market"))
+        self.assertEqual(sent, [True])
+
+    def test_hourly_gate_uses_session(self):
+        from scanner import telegram_ops as tg
+        mcx = [{"tradingsymbol": "CRUDEOIL26DECFUT", "exchange": "MCX", "quantity": 1}]
+        fo = [{"tradingsymbol": "NIFTY26D1525800CE", "exchange": "NFO", "quantity": 65}]
+        with mock.patch.object(tg, "_net_rows", return_value=mcx):
+            self.assertTrue(tg._hourly_due(datetime(2026, 12, 7, 22, 0)))
+        with mock.patch.object(tg, "_net_rows", return_value=fo):
+            self.assertFalse(tg._hourly_due(datetime(2026, 12, 7, 22, 0)))
+            self.assertTrue(tg._hourly_due(datetime(2026, 12, 7, 11, 0)))
+        with mock.patch.object(tg, "_net_rows", return_value=[]):
+            self.assertFalse(tg._hourly_due(datetime(2026, 12, 7, 11, 0)))
+
+    def test_silent_payload(self):
+        from scanner import telegram_ops as tg
+        bot = tg._Bot("t", "1")
+        seen = []
+        bot.call = lambda method, payload, timeout=35: seen.append(payload) or {}
+        bot.send("x", silent=True)
+        bot.send("y")
+        self.assertTrue(seen[0]["disable_notification"])
+        self.assertNotIn("disable_notification", seen[1])
+
+    def test_day_summaries(self):
+        from scanner import telegram_ops as tg
+        tg._sent_today.clear()
+        net = [{"tradingsymbol": "NIFTY26D1525800CE", "exchange": "NFO", "quantity": 0, "m2m": 1200},
+               {"tradingsymbol": "CRUDEOIL26DECFUT", "exchange": "MCX", "quantity": 1, "m2m": -300}]
+        sent = []
+        bot = SimpleNamespace(send=lambda t, b=None, silent=False: sent.append((t, silent)))
+        with mock.patch.object(tg, "_net_rows", return_value=net), \
+                mock.patch.dict(tg._ctx, {"risk": None, "journal": None}):
+            tg._day_summaries(bot, datetime(2026, 12, 7, 15, 36))
+            self.assertEqual(len(sent), 1)
+            self.assertIn("F&O close", sent[0][0])
+            self.assertIn("MCX ₹-300", sent[0][0])
+            self.assertTrue(sent[0][1])
+            tg._day_summaries(bot, datetime(2026, 12, 7, 23, 50))      # MCX still trading (closes 23:55)
+            self.assertEqual(len(sent), 1)
+            tg._day_summaries(bot, datetime(2026, 12, 7, 23, 57))
+            self.assertEqual(len(sent), 2)
+            self.assertIn("MCX close", sent[1][0])
+        tg._sent_today.clear()
+
+
 class ApiGuard(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

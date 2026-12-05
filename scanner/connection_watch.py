@@ -29,6 +29,9 @@ _lock = threading.Lock()
 _state = {"status": "unknown", "since": None, "last_ok": None, "last_error": "", "kind": "", "login": "unknown"}
 _started = False
 _hourly_sent: set[tuple] = set()    # (date, hour) already sent
+EXTRA_TEXT = None                    # optional callable: more lines for the hourly message (P&L, limit)
+SHOULD_SEND = None                   # optional callable(now) -> bool: hourly only when this says so
+PREMARKET_EXTRA = None               # optional callable: more lines for the 9:00 pre-open message
 HOURLY_MARKET_HOURS = range(9, 16)  # 9:00 to 15:00 on weekdays
 _premarket_done: set[str] = set()   # weekdays already checked
 
@@ -97,14 +100,36 @@ def _hourly(notify, now: datetime | None = None, mode: str | None = None) -> boo
     mode = (mode or os.getenv("KESTREL_HOURLY", "market")).lower()
     if mode == "off" or now.minute >= 10:  # only near the top of the hour, so a restart mid-hour waits
         return False
-    if mode != "all" and (now.weekday() >= 5 or now.hour not in HOURLY_MARKET_HOURS):
+    if SHOULD_SEND is not None and mode != "all":
+        # Gated by open positions; hours run to the MCX close when an MCX position is open.
+        if now.weekday() >= 5 or not (9 <= now.hour <= 23):
+            return False
+        key = (now.date().isoformat(), now.hour)
+        if key in _hourly_sent:
+            return False
+        try:
+            due = SHOULD_SEND(now)
+        except Exception as e:
+            logger.warning(f"Hourly gate failed: {e}")
+            due = False
+        if not due:
+            _hourly_sent.add(key)        # decided for this hour: no repeated position reads
+            return False
+    elif mode != "all" and (now.weekday() >= 5 or now.hour not in HOURLY_MARKET_HOURS):
         return False
     key = (now.date().isoformat(), now.hour)
     if key in _hourly_sent:
         return False
     _hourly_sent.add(key)
+    text = health_text(now)
+    if EXTRA_TEXT:
+        try:
+            text += "\n" + EXTRA_TEXT()
+        except Exception as e:
+            logger.warning(f"Hourly P&L lines not added: {e}")
     try:
-        notify(health_text(now))
+        from scanner.sessions import quiet
+        quiet(notify, text)
     except Exception as e:
         logger.warning(f"Hourly health message not sent: {e}")
     return True
@@ -160,6 +185,11 @@ def _premarket(kite, notify, now: datetime | None = None) -> str | None:
                 text = "Morning check: the Kite login has expired. Log in from the dashboard before 9:15 am."
             else:
                 text = "Morning check: Kestrel cannot reach Kite. Check your internet connection now."
+    if PREMARKET_EXTRA:
+        try:
+            text += "\n" + PREMARKET_EXTRA()
+        except Exception as e:
+            logger.warning(f"Pre-open lines not added: {e}")
     try:
         notify(text)
     except Exception as e:

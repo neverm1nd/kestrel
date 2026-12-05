@@ -28,7 +28,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from html import escape as html_escape
 from fastapi.staticfiles import StaticFiles
@@ -413,6 +413,39 @@ def _login_page(title: str, body: str, ok: bool) -> HTMLResponse:
     return HTMLResponse(page, status_code=200 if ok else 400)
 
 
+@app.get("/auth/start")
+async def kite_login_start():
+    """One-tap login (the Telegram link): straight to Zerodha's login page. Zerodha then sends the browser
+    to the redirect URL set in your Kite developer app, /api/kite/callback (or /auth/callback)."""
+    global kite_auth
+    if not _kite_available:
+        return _login_page("Kite not available", "The kiteconnect package is not installed on the server.", ok=False)
+    try:
+        if kite_auth is None:
+            kite_auth = KiteAuth()
+        if kite_auth.is_authenticated:
+            return _login_page("Already logged in", "Kestrel is already connected to Kite for today.", ok=True)
+        return RedirectResponse(kite_auth.get_login_url(), status_code=302)
+    except Exception as e:
+        logger.warning(f"Login start failed: {e}")
+        return _login_page("Could not start the login", "Check the Kestrel console for details.", ok=False)
+
+
+def _announce_login(who: str) -> None:
+    try:
+        from scanner import telegram_ops as tg
+        tg.send_alert(f"Logged in to Kite{who}. Kestrel is connected for today (until about 6:00 AM).",
+                      silent=True)
+    except Exception as e:
+        logger.warning(f"Login confirmation not sent: {e}")
+
+
+@app.get("/auth/callback")
+async def kite_callback_alias(request_token: str = "", status: str = "", action: str = ""):
+    """Same as /api/kite/callback, so either address works as the Kite redirect URL."""
+    return await kite_callback(request_token, status, action)
+
+
 @app.get("/api/kite/callback")
 async def kite_callback(request_token: str = "", status: str = "", action: str = ""):
     """Kite sends the browser here after you log in. Exchanges the token and reconnects, with no copy-paste."""
@@ -434,7 +467,8 @@ async def kite_callback(request_token: str = "", status: str = "", action: str =
     except Exception:
         pass
     who = f" as {name}" if name else ""
-    return _login_page("Connected to Kite", f"Logged in{who}. You can close this tab. Kestrel is in your first tab.", ok=True)
+    _announce_login(who)
+    return _login_page("Connected to Kite", f"Logged in{who}. You can close this tab.", ok=True)
 
 
 @app.post("/api/kite/session")

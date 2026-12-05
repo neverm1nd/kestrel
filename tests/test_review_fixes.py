@@ -456,6 +456,32 @@ class McxAndNotifications(unittest.TestCase):
         tg._sent_today.clear()
 
 
+class OneTapLogin(unittest.TestCase):
+    def test_link_at_845_then_reminder_at_920(self):
+        from scanner import telegram_ops as tg
+        tg._sent_today.clear()
+        sent = []
+        bot = SimpleNamespace(send=lambda t, b=None, silent=False: sent.append((t, b)))
+        with mock.patch.object(tg, "_kite", return_value=None), \
+                mock.patch("scanner.trade_quality.is_trading_day", return_value=True):
+            tg._login_nudge(bot, datetime(2026, 12, 7, 8, 40))
+            self.assertEqual(sent, [])                                   # too early
+            tg._login_nudge(bot, datetime(2026, 12, 7, 8, 45))
+            tg._login_nudge(bot, datetime(2026, 12, 7, 9, 0))
+            self.assertEqual(len(sent), 1)
+            self.assertEqual(sent[0][1][0][0]["url"], tg.login_link())
+            self.assertTrue(tg.login_link().endswith("/auth/start"))
+            tg._login_nudge(bot, datetime(2026, 12, 7, 9, 21))
+            self.assertEqual(len(sent), 2)
+            tg._login_nudge(bot, datetime(2026, 12, 7, 9, 25))
+            self.assertEqual(len(sent), 2)
+        tg._sent_today.clear()
+        with mock.patch.object(tg, "_kite", return_value=object()):
+            tg._login_nudge(bot, datetime(2026, 12, 7, 8, 50))           # already logged in: nothing
+        self.assertEqual(len(sent), 2)
+        tg._sent_today.clear()
+
+
 class ApiGuard(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -468,6 +494,21 @@ class ApiGuard(unittest.TestCase):
         self.assertEqual(r.status_code, 403)
         r = self.client.post("/api/trade/reject/nope", headers={"X-Kestrel-Client": "test"})
         self.assertNotEqual(r.status_code, 403)
+
+    def test_login_start_redirects_to_zerodha(self):
+        import app
+        fake = SimpleNamespace(is_authenticated=False,
+                               get_login_url=lambda: "https://kite.zerodha.com/connect/login?api_key=x&v=3")
+        with mock.patch.object(app, "kite_auth", fake), mock.patch.object(app, "_kite_available", True):
+            r = self.client.get("/auth/start", follow_redirects=False)
+        self.assertEqual(r.status_code, 302)
+        self.assertTrue(r.headers["location"].startswith("https://kite.zerodha.com/connect/login"))
+
+    def test_both_callback_addresses_exist(self):
+        for path in ("/auth/callback", "/api/kite/callback"):
+            r = self.client.get(path)                  # no token: the "not completed" page, not a 404
+            self.assertEqual(r.status_code, 400)
+            self.assertIn("Login not completed", r.text)
 
     def test_other_sites_get_no_cors(self):
         r = self.client.options("/api/trade/reject/nope", headers={

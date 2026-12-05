@@ -192,6 +192,35 @@ TEST_BUTTONS = [
 ]
 
 
+PUBLIC_URL = os.getenv("KESTREL_PUBLIC_URL", "https://ip-172-26-11-98.tail066935.ts.net").rstrip("/")
+LOGIN_LINK_FROM_MIN = 8 * 60 + 45       # the one-tap login link goes out from 8:45 on trading days
+
+
+def login_link() -> str:
+    return f"{PUBLIC_URL}/auth/start"
+
+
+def login_buttons() -> list:
+    return [[{"text": "Log in to Kite", "url": login_link()}]]
+
+
+def _login_nudge(bot, now: datetime) -> None:
+    """8:45-9:30 on trading days, if Kite is not logged in: one message with a one-tap login button, and a
+    second one at 9:20 if still not logged in (the 9:30 picks need it)."""
+    from scanner import trade_quality as tq
+    m = now.hour * 60 + now.minute
+    if not (LOGIN_LINK_FROM_MIN <= m < 9 * 60 + 30) or _kite() is not None or not tq.is_trading_day(now.date()):
+        return
+    day = now.date().isoformat()
+    if f"{day}-loginlink" not in _sent_today:
+        _sent_today.add(f"{day}-loginlink")
+        bot.send("Good morning. Kite needs today's login. Tap below: Zerodha's login opens, and Kestrel "
+                 "picks it up by itself when you finish.", login_buttons())
+    elif m >= 9 * 60 + 20 and f"{day}-login" not in _sent_today and _automation("morning_picks", True):
+        _sent_today.add(f"{day}-login")
+        bot.send("Still not logged in to Kite. The 9:30 picks need it.", login_buttons())
+
+
 def _in_background(fn, ack: str) -> str:
     """Exits can take a minute (each buy-back is confirmed before longs are sold): run them off the
     Telegram poll thread and send the result when done."""
@@ -404,11 +433,7 @@ def _watch(bot: _Bot) -> None:
             from scanner import morning_picks
             now = now_ist()
             day = today_ist().isoformat()
-            if (_automation("morning_picks", True) and now.hour == 9 and 20 <= now.minute < 30
-                    and _kite() is None and f"{day}-login" not in _sent_today
-                    and morning_picks.tq.is_trading_day(now.date())):
-                _sent_today.add(f"{day}-login")
-                bot.send("Kite is not logged in. The 9:30 picks need it: log in from the dashboard now.")
+            _login_nudge(bot, now)
             if morning_picks.due(now) and _automation("morning_picks", True):
                 if _kite() is None and now.minute >= 44 and f"{day}-nopicks" not in _sent_today:
                     _sent_today.add(f"{day}-nopicks")
@@ -511,6 +536,8 @@ def _hourly_due(now: datetime) -> bool:
 
 def _premarket_lines() -> str:
     lines = [_status_text()]
+    if _kite() is None:
+        lines.append(f"Log in to Kite: {login_link()}")
     if _automation("morning_picks", True):
         lines.append("9:30 picks: on (Kite login needed).")
     net = _net_rows()

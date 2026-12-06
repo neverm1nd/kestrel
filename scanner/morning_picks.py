@@ -189,6 +189,11 @@ def place_real(kite, order_mgr, paper_pid: str, now=None) -> dict:
         return {"ok": False, "message": (f"Prices moved: max risk is now ₹{prof['max_loss'] * q:,.0f} against "
                                          f"₹{p['max_loss'] * q:,.0f} in the paper pick. Nothing was placed.")}
     lots = min(p["lots"], tq.size_position(prof["max_loss"], idea["lot"], tq.load_plan(), None)["lots"])
+    risk = getattr(order_mgr, "_risk", None)
+    if risk is not None and hasattr(risk, "sized_lots") and lots >= 1:
+        lots, why = risk.sized_lots(lots)
+        if lots < 1:
+            return {"ok": False, "message": f"Not placed: {why}. A 1-lot trade cannot be halved, so it is skipped."}
     if lots < 1:
         return {"ok": False, "message": "Over the risk budget at live prices. Nothing was placed."}
     prop = _propose(order_mgr, idea, cross, prof, lots)
@@ -547,6 +552,35 @@ def run(kite, order_mgr, send, today: date | None = None, force: bool = False, s
     earlier = _picked_today(today) if paper else []
     cap_left = int((tq.load_plan().get("risk") or {}).get("max_open_positions", 3)) - len(earlier)
     taken_syms = {e["idea"]["symbol"] for e in earlier}
+    plan_risk = tq.load_plan().get("risk") or {}
+    max_same = int(plan_risk.get("max_same_direction_positions", 2))
+    dir_count: dict[str, int] = {}
+    for e in earlier:
+        d = e["idea"].get("direction")
+        dir_count[d] = dir_count.get(d, 0) + 1
+    risk = getattr(order_mgr, "_risk", None)
+    try:
+        disc = risk.discipline() if risk is not None and hasattr(risk, "discipline") else None
+    except Exception as e:
+        logger.warning(f"Discipline state not read: {e}")
+        disc = None
+    blocked: dict[str, str] = {}
+    from core import plays
+    try:
+        play_table = plays.statuses()
+    except Exception as e:
+        logger.warning(f"Play status not read: {e}")
+        play_table = {}
+
+    def _rules(idea, lots):
+        """Discipline rules that would stop this trade if it were real."""
+        r = list((disc or {}).get("blocks", {}))
+        if disc and disc.get("size_factor", 1) < 1 and int(lots * disc["size_factor"]) < 1:
+            r.append("size step-down")
+        d = idea.get("direction")
+        if d in ("bullish", "bearish") and dir_count.get(d, 0) >= max_same:
+            r.append("direction cap")
+        return r
 
     def _post(idea, reason):
         post_skip[idea.get("id")] = reason
@@ -556,6 +590,10 @@ def run(kite, order_mgr, send, today: date | None = None, force: bool = False, s
         idea["play"] = play_name(idea)
         if not idea.get("selected"):
             result["skipped"].append((idea.get("symbol"), idea.get("strategy"), idea.get("skip_reason")))
+            continue
+        pst = plays.status_of(idea["play"], play_table)
+        if pst["status"] == "retired":
+            _post(idea, f"play retired: {plays.label(pst)}")
             continue
         if paper and idea.get("symbol") in taken_syms:
             _post(idea, "already paper-traded today")
@@ -580,6 +618,15 @@ def run(kite, order_mgr, send, today: date | None = None, force: bool = False, s
         if lots < 1:
             _post(idea, "over the risk budget at fill prices")
             continue
+        rules = _rules(idea, lots)
+        if not paper and disc and disc.get("size_factor", 1) < 1:
+            lots = int(lots * disc["size_factor"])
+            if lots < 1:
+                _post(idea, disc.get("size_reason") or "size step-down")
+                continue
+        if not paper and rules and "size step-down" not in rules:
+            _post(idea, "discipline: " + ", ".join(rules))
+            continue
         if paper:
             book = _load_paper()
             pid = f"paper-{today:%Y%m%d}-{sum(1 for v in book.values() if v.get('day') == today.isoformat()) + 1}"
@@ -591,11 +638,18 @@ def run(kite, order_mgr, send, today: date | None = None, force: bool = False, s
                          | {"legs": [{k: l.get(k) for k in ("side", "type", "strike", "tradingsymbol", "exchange")}
                                      for l in idea["legs"]]}}
             _save_paper(book)
-            send(message(idea, cross, prof, lots, pid, _notes(idea["symbol"], idea.get("direction")), paper=True),
+            note = _notes(idea["symbol"], idea.get("direction"))
+            note = "; ".join(x for x in (note, f"play {plays.label(pst)}") if x)
+            if rules:
+                blocked[idea.get("id")] = ",".join(rules)
+                why = "; ".join((disc or {}).get("blocks", {}).get(r, r) for r in rules)
+                note = "; ".join(x for x in (note, f"FOR REAL THIS WOULD BE BLOCKED ({why}). Tracked to test the rule") if x)
+            send(message(idea, cross, prof, lots, pid, note, paper=True),
                  [[{"text": f"Place for real ({lots} lot, MIS)", "callback_data": f"real:{pid}"}]])
             result["sent"].append(pid)
             sent_ids[idea.get("id")] = pid
             taken_syms.add(idea["symbol"])
+            dir_count[idea.get("direction")] = dir_count.get(idea.get("direction"), 0) + 1
             cap_left -= 1
             _last_run["sent"] = result["sent"]
             continue
@@ -615,7 +669,7 @@ def run(kite, order_mgr, send, today: date | None = None, force: bool = False, s
         _last_run["sent"] = result["sent"]
     try:
         forward_log.record(today, priced, origin, sent_ids, post_skip, slot=slot, gaps=gaps,
-                           us=forward_log.us_move(today), days=days, rotation=rotation.tag(rot))
+                           us=forward_log.us_move(today), days=days, rotation=rotation.tag(rot), blocked=blocked)
     except Exception as e:
         logger.warning(f"Forward log not written: {e}")
     if not result["sent"] and (first_run or force):

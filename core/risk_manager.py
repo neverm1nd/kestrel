@@ -24,6 +24,8 @@ CONFIG_PATH = Path(__file__).parent.parent / "config" / "trading_plan.yaml"
 LOCK_FILE = Path(__file__).parent.parent / "data" / "trading_lock.json"
 OVERRIDE_FILE = Path(__file__).parent.parent / "data" / "risk_override.json"
 LOCK_LOG = Path(__file__).parent.parent / "data" / "risk_events.log"
+PAUSE_FILE = Path(__file__).parent.parent / "data" / "drawdown_pause.json"
+STAND_ASIDE_EVENTS = ("budget", "election")   # days that swung 2-6x normal (research/day_type.py)
 
 
 class RiskManager:
@@ -103,6 +105,96 @@ class RiskManager:
         LOCK_FILE.write_text(json.dumps({"date": self._today(), "loss": round(daily, 2), "limit": limit}), encoding="utf-8")
         self._log_event("lock_engaged", loss=round(daily, 2), limit=limit)
         logger.warning(f"Daily loss lock engaged: loss {daily:,.0f} vs limit {limit:,.0f}")
+
+    # ── Discipline: cooldown, drawdown pause and size, event days ──
+
+    def _loss_streak_today(self) -> int:
+        """Losing trades in a row among those closed today (latest first)."""
+        conn = db_connect(DB_PATH)
+        rows = conn.execute(
+            "SELECT pnl_net FROM trades WHERE status IN ('exited', 'expired') AND substr(exit_ts, 1, 10) = ? "
+            "ORDER BY exit_ts DESC", (self._today(),)).fetchall()
+        conn.close()
+        n = 0
+        for (pnl,) in rows:
+            if (pnl or 0) < 0:
+                n += 1
+            else:
+                break
+        return n
+
+    def _pause_days(self) -> int:
+        return int(self._risk.get("drawdown_pause_days", 3))
+
+    def _drawdown_pause(self, dd: float) -> str | None:
+        """10%+ drawdown: no new trades for the next few trading days, once per drawdown (it resets when the
+        drawdown recovers below 10%). Returns the date the pause ends, or None."""
+        if not self._risk.get("drawdown_pause_10pct", True):
+            return None
+        try:
+            st = json.loads(PAUSE_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            st = {}
+        if dd < 10:
+            if st:
+                PAUSE_FILE.unlink(missing_ok=True)
+            return None
+        if not st:
+            d, left = datetime.now().date(), self._pause_days()
+            while left > 0:
+                d += timedelta(days=1)
+                if d.weekday() < 5:
+                    left -= 1
+            st = {"since": self._today(), "until": d.isoformat(), "drawdown_pct": round(dd, 1)}
+            PAUSE_FILE.parent.mkdir(parents=True, exist_ok=True)
+            PAUSE_FILE.write_text(json.dumps(st), encoding="utf-8")
+            self._log_event("drawdown_pause", **st)
+        return st["until"] if self._today() < st["until"] else None
+
+    def _stand_aside_today(self) -> list[str]:
+        try:
+            from core import events
+            return [k for k in events.events_for(datetime.now().date()) if k in STAND_ASIDE_EVENTS]
+        except Exception as e:
+            logger.warning(f"Event calendar unavailable: {e}")
+            return []
+
+    def discipline(self, weekly: float | None = None, monthly: float | None = None, dd: float | None = None) -> dict:
+        """Discipline rules beyond the loss limits: blocks (reason per rule) and a size factor (1, 0.5)."""
+        blocks: dict[str, str] = {}
+        streak = self._loss_streak_today()
+        cool = int(self._risk.get("cooldown_after_losses", 2))
+        if cool and streak >= cool:
+            blocks["cooldown"] = (f"{streak} losing trades in a row today: cooldown, no new trades until "
+                                  "tomorrow (no revenge trading).")
+        dd = self._get_drawdown_pct() if dd is None else dd
+        until = self._drawdown_pause(dd)
+        if until:
+            blocks["drawdown_pause"] = f"{dd:.1f}% drawdown: trading paused until {until}."
+        events = self._stand_aside_today()
+        if events:
+            from core.events import describe
+            blocks["event"] = f"{describe(events)} today: such days swing 2-6x normal. Standing aside."
+        factor, why = 1.0, []
+        if dd >= 15 and self._risk.get("drawdown_half_size_15pct", True):
+            factor, why = 0.5, why + [f"{dd:.1f}% drawdown"]
+        weekly = self._get_weekly_pnl() if weekly is None else weekly
+        monthly = self._get_monthly_pnl() if monthly is None else monthly
+        frac = float(self._risk.get("half_size_at_limit_share", 0.5))
+        if weekly <= -frac * self._risk.get("max_weekly_loss_inr", float("inf")):
+            factor, why = 0.5, why + [f"week ₹{weekly:+,.0f}"]
+        if monthly <= -frac * self._risk.get("max_monthly_loss_inr", float("inf")):
+            factor, why = 0.5, why + [f"month ₹{monthly:+,.0f}"]
+        return {"blocks": blocks, "size_factor": factor,
+                "size_reason": ("half size: " + ", ".join(why)) if why else "", "loss_streak": streak,
+                "drawdown_pct": dd}
+
+    def sized_lots(self, lots: int) -> tuple[int, str]:
+        """Lots after the drawdown size step-down. 0 means the trade is too small to halve: skip it."""
+        d = self.discipline()
+        if d["size_factor"] >= 1:
+            return lots, ""
+        return int(lots * d["size_factor"]), d["size_reason"]
 
     def manual_stop(self) -> None:
         """Lock new entries for today from outside (Telegram /stop). Unlocking stays on the dashboard."""
@@ -231,7 +323,19 @@ class RiskManager:
                 "warning": "Consider a 3-day trading pause",
             })
 
-        # 7. Market hours check
+        # 7. Discipline: cooldown after losses, drawdown pause, event days
+        disc = self.discipline(weekly, monthly, dd)
+        for rule, why in disc["blocks"].items():
+            blocked = True
+            reason = reason or why
+            checks.append({"rule": {"cooldown": "Cooldown after losses", "drawdown_pause": "10% drawdown pause",
+                                    "event": "Event day: stand aside"}[rule], "passed": False, "value": why,
+                           "limit": ""})
+        if disc["size_factor"] < 1:
+            checks.append({"rule": "Size step-down", "passed": True, "value": disc["size_reason"],
+                           "limit": "", "warning": "Position size halved"})
+
+        # 8. Market hours check
         now = datetime.now()
         if now.weekday() >= 5:
             blocked = True

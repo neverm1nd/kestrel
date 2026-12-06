@@ -3,11 +3,11 @@ Round-trip trading costs for NSE options: Zerodha charges plus an estimate of th
 Used by the option backtester and the forward log, so their P&L is after costs.
 
 Charges (Zerodha, late 2026; check zerodha.com/charges if they change):
-  brokerage ₹20 per executed order; STT 0.1% of premium on sells (since Oct 2024) and 0.125% of the
-  intrinsic value of long options exercised at expiry; NSE transaction charge 0.03503% of premium;
+  brokerage ₹20 per executed order; STT 0.15% of premium on sells and 0.15% of the intrinsic value of
+  long options exercised at expiry (both since 1 Apr 2026, Budget 2026-27; 0.1% / 0.125% from Oct 2024); NSE transaction charge 0.03503% of premium;
   SEBI ₹10 per crore; stamp duty 0.003% of premium on buys; GST 18% on brokerage + exchange + SEBI.
-The backtest applies today's rates to every year. STT was lower before Oct 2024, so old years are
-charged a little more than they really paid: a conservative choice.
+The backtest applies today's rates to every year. STT was lower before Apr 2026 (and again before Oct 2024), so old years
+are charged a little more than they really paid: a conservative choice.
 
 Spread paid: daily bhavcopy data has no bid/ask, so each order is assumed to fill half the spread away
 from the close: HALF_SPREAD_PCT of the premium, at least one tick. NIFTY and BANKNIFTY options are tight;
@@ -16,8 +16,8 @@ the smaller indices and stocks are much wider. These are estimates; the forward 
 from __future__ import annotations
 
 BROKERAGE_PER_ORDER = 20.0
-STT_SELL = 0.001
-STT_EXERCISE = 0.00125
+STT_SELL = 0.0015      # 0.15% of premium on sells from 1 Apr 2026 (Budget 2026-27; was 0.1% from Oct 2024)
+STT_EXERCISE = 0.0015  # 0.15% on exercised ITM options from 1 Apr 2026 (was 0.125%)
 EXCHANGE_TXN = 0.0003503
 SEBI = 10 / 1e7
 STAMP_BUY = 0.00003

@@ -58,7 +58,7 @@ def _db(path: Path | None = None) -> sqlite3.Connection:
     cols = {r[1] for r in con.execute("PRAGMA table_info(ideas)")}
     for c, kind in (("pnl_eod", "REAL"), ("cost_eod", "REAL"), ("play", "TEXT"), ("slot", "TEXT"),
                     ("gap_pct", "REAL"), ("us_ret", "REAL"), ("day_band", "TEXT"), ("swing_mult", "REAL"),
-                    ("events", "TEXT"), ("rotation", "TEXT")):
+                    ("events", "TEXT"), ("rotation", "TEXT"), ("blocked_by", "TEXT")):
         if c not in cols:
             con.execute(f"ALTER TABLE ideas ADD COLUMN {c} {kind}")
     return con
@@ -122,7 +122,7 @@ def gap_note(symbol: str, gap) -> str:
 
 def record(day: date, priced: dict, origin: str | None, sent: dict[str, str], post_skip: dict[str, str],
            db: Path | None = None, slot: str = "09:30", gaps: dict | None = None, us: float | None = None,
-           days: dict | None = None, rotation: str | None = None) -> int:
+           days: dict | None = None, rotation: str | None = None, blocked: dict | None = None) -> int:
     """Store every priced idea of one pick run (slot = its time). sent: idea id -> paper or proposal id;
     post_skip: idea id -> why a selected idea was not sent; gaps: symbol -> opening gap %; us: last S&P move %.
     Returns the number of ideas stored."""
@@ -149,8 +149,8 @@ def record(day: date, priced: dict, origin: str | None, sent: dict[str, str], po
                 "INSERT OR REPLACE INTO ideas (uid, day, idea_id, symbol, setup, strategy, direction, expiry, legs,"
                 " spot, spot_key, lot, net, max_profit, max_loss, pop, ev, ev_net, score, pop_market, edge, iv_rv,"
                 " entry_half_spread, selected, sent, pid, skip_reason, first_seen, invalid_below, invalid_above,"
-                " status, marks, play, slot, gap_pct, us_ret, day_band, swing_mult, events, rotation)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " status, marks, play, slot, gap_pct, us_ret, day_band, swing_mult, events, rotation, blocked_by)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (uid, day.isoformat(), i.get("id"), i["symbol"], i.get("setup"),
                  i.get("strategy"), i.get("direction"), i.get("expiry"), json.dumps(legs), i.get("spot"),
                  _spot_key(i["symbol"]), i.get("lot"), i.get("net"), i.get("max_profit"), i.get("max_loss"),
@@ -161,7 +161,8 @@ def record(day: date, priced: dict, origin: str | None, sent: dict[str, str], po
                  i.get("invalid_below"), i.get("invalid_above"), "open", "[]", i.get("play") or play_name(i), slot,
                  gaps.get(i["symbol"]), us, (days.get(i["symbol"]) or {}).get("band"),
                  (days.get(i["symbol"]) or {}).get("swing_mult"),
-                 ",".join((days.get(i["symbol"]) or {}).get("events") or []) or None, rotation))
+                 ",".join((days.get(i["symbol"]) or {}).get("events") or []) or None, rotation,
+                 (blocked or {}).get(i.get("id"))))
             stored += 1
         con.execute("INSERT OR REPLACE INTO pick_runs VALUES (?,?,?,?,?,?,?,?)",
                     (day.isoformat(), slot, origin, len(ideas), sum(1 for i in ideas if i.get("selected")),
@@ -474,6 +475,8 @@ def day_report(day: date, db: Path | None = None) -> str | None:
         side = _flow(r)
         if side in ("against the flow", "unwind risk"):
             name += f" [{side}]"
+        if r.get("blocked_by"):
+            name += f" [would be blocked: {r['blocked_by']}]"
         if x is None:
             lines.append(f"{name}: not valued (Kite was not logged in at 15:10){real}")
         else:
@@ -503,6 +506,11 @@ def day_report(day: date, db: Path | None = None) -> str | None:
                 lines.append(f"  {label}: {len(part)} trades" + (
                     f", ₹{sum(v[0] for v in part):+,.0f}, average {sum(v[1] for v in part) / len(part):+.3f}R"
                     if part else ""))
+        rule_parts = {"would be blocked": [v for r, v in hv if r.get("blocked_by")],
+                      "allowed": [v for r, v in hv if not r.get("blocked_by")]}
+        if rule_parts["would be blocked"]:
+            lines.append("  Discipline rules: " + ", ".join(
+                f"{k} {len(vs)} ({sum(v[1] for v in vs) / len(vs):+.2f}R)" for k, vs in rule_parts.items() if vs))
         flows: dict[str, list] = {}
         for r, v in hv:
             if r.get("rotation"):

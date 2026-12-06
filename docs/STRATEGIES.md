@@ -52,3 +52,18 @@ Report: `data/backtest/options_20261206/report.md`. Rerun: `python -m research.o
 | TRAIL LADDER | stop at -50% of max loss, moved up as profit grows; level-break exit at 15:20 |
 | LOSS GUARD | daily loss limit Rs 40,000: alerts at 50% and 80%, entries locked and all options flattened at 100% |
 | SQUARE-OFF | all NSE/BSE options closed at 15:15, MCX options 15 minutes before the MCX close; no cancel |
+| WEEK/MONTH LIMITS | no new trades for the rest of the week after -₹60,000, or the month after -₹1,00,000; half size once half of either is lost (a 1-lot trade is skipped) |
+| COOLDOWN | 2 losing trades in a row today: no new trades until tomorrow, "Place for real" included |
+| DRAWDOWN | 10% below the equity peak: 3 trading days paused (once per drawdown); 15%: half size; 20%: stop |
+| STAND ASIDE | Budget and election-result days: no new trades |
+| DIRECTION CAP | at most 2 open trades in the same direction |
+
+Every real order passes these checks. Paper picks are still sent on blocked days, tagged "for real this would
+be blocked", so the reports show whether each rule saves money.
+
+## Review
+
+| Name | Does |
+|---|---|
+| WEEKLY REVIEW | last trading day of the week, 15:45 (or `/review`): real and paper results, by play, pick time, day type, gap, rotation and discipline tags; picked vs not-picked ideas; play status changes |
+| PLAY STATUS | each play is judged on the same-day results of all its selected ideas (latest 100): RETIRED at 30+ averaging -0.10R or worse (picks not sent, still measured, comes back if it recovers); PROMOTED at 50+ averaging +0.05R with the lower bound above 0. Override: `automation.play_overrides` |

@@ -18,7 +18,7 @@ class Costs(unittest.TestCase):
         # ₹10,000 bought, ₹6,000 sold, 2 orders
         fees = costs.charges(10000, 6000, 2)
         brokerage, txn, sebi = 40, 0.0003503 * 16000, 16000 * 1e-6
-        expect = brokerage + 6 + txn + sebi + 0.3 + 0.18 * (brokerage + txn + sebi)
+        expect = brokerage + 9 + txn + sebi + 0.3 + 0.18 * (brokerage + txn + sebi)   # STT 0.15% of ₹6,000 sold
         self.assertAlmostEqual(fees, expect, places=6)
 
     def test_round_trip_settled_has_no_exit_orders(self):

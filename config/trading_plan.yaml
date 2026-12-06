@@ -162,6 +162,13 @@ risk:
   drawdown_pause_10pct: true         # Pause 3 days after 10% drawdown
   drawdown_half_size_15pct: true     # Half position size after 15%
   drawdown_stop_20pct: true          # Stop trading, review entire system
+  drawdown_pause_days: 3             # trading days paused after a 10% drawdown (once per drawdown)
+
+  # === Discipline (enforced on every real order since 2026-12-06) ===
+  cooldown_after_losses: 2           # this many losing trades in a row today: no new trades until tomorrow
+  half_size_at_limit_share: 0.5      # half size once the week or month has lost half its loss limit
+                                     # (a 1-lot trade cannot be halved, so it is skipped)
+  # Budget and election-result days: no new trades (core/risk_manager.STAND_ASIDE_EVENTS)
 
 # ── Entry Checklist (must ALL be true) ──────────────────────────
 entry_checklist:

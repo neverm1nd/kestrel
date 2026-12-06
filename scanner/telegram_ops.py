@@ -3,7 +3,7 @@ Telegram link for Kestrel. Sends updates and trade proposals with Approve /
 Reject buttons. Orders go out only after you tap Approve, and only for your
 chat ID. At 9:30 on trading days it sends the morning picks (scanner/morning_picks.py);
 approved picks are then trailed by scanner/trail_stop.py.
-Commands: /health /status /positions /picks /trail /forward /stop /help. Unlocking stays on the dashboard.
+Commands: /health /status /positions /picks /trail /forward /review /stop /help. Unlocking stays on the dashboard.
 """
 from __future__ import annotations
 
@@ -276,7 +276,7 @@ def _on_callback(action: str, arg: str) -> str:
 def _on_command(text: str) -> str | None:
     if text in ("/start", "/help"):
         return ("Commands: /health (is Kestrel connected to Kite), /status (today's P&L and limit), /positions, "
-                "/picks (price ideas now and send picks), /trail (trailing stops), /forward (forward test of the picks), "
+                "/picks (price ideas now and send picks), /trail (trailing stops), /forward (forward test of the picks), /review (this week's review), "
                 "/stop (lock new entries for today), /test (sample proposal, no order), /help. Unlock on the dashboard.")
     if text == "/health":
         from scanner import connection_watch as cw
@@ -295,6 +295,10 @@ def _on_command(text: str) -> str | None:
     if text == "/forward":
         from scanner import forward_log
         return forward_log.report_text()
+    if text == "/review":
+        from scanner import weekly_review
+        from scanner.options_chain import today_ist
+        return weekly_review.build(today_ist(), _ctx.get("risk"))
     if text == "/picks":
         threading.Thread(target=_run_picks, kwargs={"force": True}, daemon=True).start()
         return "Pricing ideas now. Picks follow in a minute or two."
@@ -475,12 +479,9 @@ def _watch(bot: _Bot) -> None:
             report = forward_log.tick(_kite(), now.replace(tzinfo=None), _sent_today)
             if report:
                 bot.send(report)
-            key = f"{now.date()}-fwdweekly"
-            if now.weekday() == 4 and now.hour * 60 + now.minute >= 15 * 60 + 45 and key not in _sent_today:
-                _sent_today.add(key)
-                if forward_log.stats()["ideas"]:
-                    from scanner.sessions import quiet
-                    quiet(bot.send, forward_log.report_text())
+            from scanner import weekly_review
+            if weekly_review.due(now.replace(tzinfo=None), _sent_today):
+                bot.send(weekly_review.build(now.date(), _ctx.get("risk")))
         except Exception as e:
             logger.warning(f"Forward log: {e}")
         try:

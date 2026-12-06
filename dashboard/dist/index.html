@@ -1482,11 +1482,10 @@ async function loadConnHealth() {
       b.className = 'conn-banner down';
       b.textContent = 'No connection to Kite since ' + t + '. Retrying automatically. Stop-loss exits and auto-flatten are paused. Check Kite on your phone.';
       connWasDown = true;
-    } else if (h.status === 'online' && (connWasDown || apiErrorShown)) {
+    } else if (h.status === 'online' && connWasDown) {
       onlineStreak += 1;
       if (onlineStreak < 2) return;  // wait for a second clean check before saying it is back
       consoleLog('Connection to Kite restored. Monitoring resumed.', 'success');
-      apiErrorShown = null;
       if (connWasDown) {
         connWasDown = false;
         b.className = 'conn-banner up';
@@ -1923,16 +1922,17 @@ async function api(path, opts = {}) {
       try { detail = JSON.parse(body).detail || ''; } catch (_) { detail = ''; }
       if (typeof detail !== 'string') detail = JSON.stringify(detail);
       const httpErr = new Error(detail || `Kestrel returned ${r.status} ${r.statusText || ''}`.trim());
-      httpErr.outage = r.status === 503;
+      httpErr.outage = [502, 503, 504].includes(r.status);   // server restarting or briefly unreachable
       throw httpErr;
     }
+    noteServerOk();
     return await r.json();
   } catch (e) {
     const outage = e instanceof TypeError || e.outage === true;
     const msg = e instanceof TypeError
       ? 'Cannot reach the Kestrel server. Is it running?'
       : e.message;
-    if (outage) onlineStreak = 0;
+    if (outage) { onlineStreak = 0; noteServerDown(); }
     if (!outage) {
       consoleLog(msg, 'error');
     } else if (msg !== apiErrorShown) {
@@ -1943,6 +1943,38 @@ async function api(path, opts = {}) {
     out.outage = outage;
     throw out;
   }
+}
+
+// Server outage watch: say once when Kestrel stops answering, check every 3 s, and say clearly when it is back.
+let serverDownSince = null;
+let serverOkStreak = 0;
+let serverRetryTimer = null;
+function noteServerDown() {
+  serverOkStreak = 0;
+  if (!serverDownSince) serverDownSince = new Date();
+  if (!serverRetryTimer) {
+    serverRetryTimer = setInterval(() => { api('/api/live/health').catch(() => {}); }, 3000);
+  }
+}
+function noteServerOk() {
+  if (!serverDownSince) return;
+  serverOkStreak += 1;
+  if (serverOkStreak < 2) return;  // two clean answers in a row before saying it is back
+  const secs = Math.max(1, Math.round((new Date() - serverDownSince) / 1000));
+  const from = serverDownSince.toLocaleTimeString('en-IN', { hour12: false });
+  serverDownSince = null;
+  serverOkStreak = 0;
+  apiErrorShown = null;
+  clearInterval(serverRetryTimer);
+  serverRetryTimer = null;
+  fetch(API + '/api/live/health').then(r => r.json()).then(h => {
+    const kite = h.status === 'online' ? 'Kite connected.'
+      : h.login === 'ok' ? 'Kite link: ' + h.status + '.'
+      : 'Kite not logged in.';
+    consoleLog(`Kestrel is back and running normally (unavailable for ${secs}s from ${from}). ${kite}`, 'success');
+  }).catch(() => {
+    consoleLog(`Kestrel is back and running normally (unavailable for ${secs}s from ${from}).`, 'success');
+  });
 }
 
 function consoleLog(msg, level = 'info') {

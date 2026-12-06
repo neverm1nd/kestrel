@@ -118,6 +118,46 @@ class Flow(unittest.TestCase):
             self.assertIn("Send /idea", ideas.on_message(mock.Mock(), {"text": "/idea"}))
 
 
+    def test_watchlist_post(self):
+        ex = {"symbol": "", "kind": "none", "also_mentioned": ["SYNCOMF", "MANKIND", "akums", "NIFTY", "MANKIND"],
+              "post_direction": "bullish", "user_direction": "none"}
+        seen = []
+
+        def fake_context(sym, kite=None):
+            seen.append(sym)
+            return ctx(symbol=sym, is_index=sym == "NIFTY")
+        with mock.patch.object(ideas, "extract", return_value=ex), \
+                mock.patch.object(ideas, "_fno_symbols", return_value=["MANKIND", "TCS"]), \
+                mock.patch.object(ideas, "context", side_effect=fake_context), \
+                mock.patch.object(ideas, "save") as save, \
+                mock.patch.object(ideas, "load", return_value=[]):
+            out = ideas.analyse({"text": "breakout watchlist", "author": "@x"}, "", [])
+        self.assertEqual(sorted(seen), ["MANKIND", "NIFTY"])
+        save.assert_not_called()
+        self.assertIn("Watchlist from @x: 4 names, 2 in F&O. Read as bullish", out)
+        self.assertIn("MANKIND", out)
+        self.assertIn("for, ", out)
+        self.assertIn("Not in F&O, so Kestrel has no data: SYNCOMF, AKUMS", out)
+        self.assertIn("Nothing from this list is saved", out)
+
+    def test_watchlist_no_data_and_failures(self):
+        def fake_context(sym, kite=None):
+            if sym == "TCS":
+                raise RuntimeError("boom")
+            return ctx(symbol=sym, px=prices(n=10))         # too short to check
+        with mock.patch.object(ideas, "_fno_symbols", return_value=["TCS", "MANKIND"]), \
+                mock.patch.object(ideas, "context", side_effect=fake_context):
+            out = ideas.watchlist(["TCS", "MANKIND"], 1)
+        self.assertIn("No price history: TCS, MANKIND.", out)
+        self.assertNotIn("Send /idea", out)
+
+    def test_watchlist_detection(self):
+        self.assertEqual(ideas._watch_names("RELIANCE", {"kind": "stock", "also_mentioned": ["ONGC", "BPCL"]}), [])
+        self.assertEqual(ideas._watch_names("", {"kind": "none", "also_mentioned": ["ONGC"]}), [])
+        self.assertEqual(ideas._watch_names("", {"kind": "none", "also_mentioned": ["ONGC", "bpcl"]}), ["ONGC", "BPCL"])
+        self.assertEqual(ideas._watch_names("RELIANCE", {"kind": "stock", "also_mentioned": ["A", "B", "C"]}),
+                         ["RELIANCE", "A", "B", "C"])
+
 class Checks(unittest.TestCase):
     def test_chasing_a_breakout(self):
         c = ctx()
@@ -271,6 +311,20 @@ class Card(unittest.TestCase):
         self.assertIn("❌ against", t)
         self.assertIn("⚠️ event", t)
         self.assertIn("Overall (1 for, 1 against): Wait", t)
+
+
+
+class TelegramRouting(unittest.TestCase):
+    def test_ideas_and_holds_commands_reach_their_handlers(self):
+        from core import positional
+        from scanner import telegram_ops
+        with mock.patch.object(ideas, "command", return_value="IDEAS") as ic, \
+                mock.patch.object(positional, "command", return_value="HOLDS"), \
+                mock.patch.object(telegram_ops, "_kite", return_value=None):
+            self.assertEqual(telegram_ops._on_command("/ideas"), "IDEAS")
+            self.assertEqual(telegram_ops._on_command("/ideas stats"), "IDEAS")
+            self.assertEqual(telegram_ops._on_command("/holds"), "HOLDS")
+        self.assertEqual(ic.call_count, 2)
 
 
 if __name__ == "__main__":

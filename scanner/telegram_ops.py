@@ -352,7 +352,6 @@ def _on_command(text: str) -> str | None:
         return forward_log.report_text()
     if text == "/review":
         from scanner import weekly_review
-        from scanner.options_chain import today_ist
         return weekly_review.build(today_ist(), _ctx.get("risk"))
     if text == "/picks":
         threading.Thread(target=_run_picks, kwargs={"force": True}, daemon=True).start()
@@ -645,13 +644,11 @@ def _premarket_lines() -> str:
         lines.append("9:30 picks: on (Kite login needed).")
     try:
         from core import day_type
-        from scanner.options_chain import today_ist
         lines.append(day_type.text(day_type.live("NIFTY", today_ist()), "NIFTY") + " (before the open)")
     except Exception as e:
         logger.warning(f"Day type not computed: {e}")
     try:
         from core import rotation
-        from scanner.options_chain import today_ist
         s = rotation.live(today_ist())
         lines.append(rotation.text(s, rotation.remember(s)))
     except Exception as e:

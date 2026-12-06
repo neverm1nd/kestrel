@@ -137,11 +137,13 @@ def wait_terminal(kite, order_id: str, timeout: float, sleep=None) -> tuple[str,
 
 
 def close_one(kite, order_mgr, sym: str, exch: str, side: str, qty: int, tag: str, sleep=None,
-              product: str = DEFAULT_PRODUCT) -> dict:
-    """Close `qty` of one contract with repriced limits. Returns filled quantity and average price."""
+              product: str = DEFAULT_PRODUCT, worst: float | None = None) -> dict:
+    """Fill `qty` of one contract with limits stepped through the book (a market order with protection).
+    worst: never buy above / sell below this price (entries use it to cap slippage).
+    Returns filled quantity, average price and the last order id."""
     sleep = sleep or SLEEP
     key = f"{exch}:{sym}"
-    filled, value, last_err = 0, 0.0, ""
+    filled, value, last_err, last_oid = 0, 0.0, "", None
     for step in range(len(STEPS) + 1):
         left = qty - filled
         if left <= 0:
@@ -155,12 +157,15 @@ def close_one(kite, order_mgr, sym: str, exch: str, side: str, qty: int, tag: st
             last_err = "no price in the order book"
             sleep(2)
             continue
+        if worst is not None:
+            price = min(price, round_tick(worst, False)) if side == "BUY" else max(price, round_tick(worst, True))
         res = order_mgr.place_exit_order(tradingsymbol=sym, transaction_type=side, quantity=left, price=price,
                                          order_type="LIMIT", exchange=exch, tag=tag, product=product)
         if not res.get("success"):
             last_err = res.get("error") or "order not accepted"
             continue
         oid = res["order_id"]
+        last_oid = oid
         status, fq, avg = wait_terminal(kite, oid, WAIT_SEC, sleep)
         if status not in TERMINAL:
             try:
@@ -178,7 +183,8 @@ def close_one(kite, order_mgr, sym: str, exch: str, side: str, qty: int, tag: st
             last_err = f"order {oid} rejected"
         filled += fq
         value += fq * avg
-    return {"filled": filled, "avg": round(value / filled, 2) if filled else 0.0, "error": last_err}
+    return {"filled": filled, "avg": round(value / filled, 2) if filled else 0.0, "error": last_err,
+            "order_id": last_oid}
 
 
 def close_legs(kite, order_mgr, legs: list[dict], tag: str, use_net: bool = True, sleep=None) -> dict:

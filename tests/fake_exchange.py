@@ -6,6 +6,7 @@ class Exchange:
 
     def __init__(self, net=None, book=None, unfilled=(), reject=(), partial=None, products=None, exchanges=None):
         self.exchanges = dict(exchanges or {})  # symbol -> exchange (default NFO)
+        self.fill_at = {}                       # symbol -> price: buys fill at or above it, sells at or below
         self.net = dict(net or {})
         self.products = dict(products or {})  # symbol -> product of its position (default NRML)
         self.order_products = []              # product of every order placed
@@ -45,6 +46,22 @@ class Exchange:
     def orders(self):
         return []
 
+    def _price_ok(self, sym, side, price):
+        lim = self.fill_at.get(sym)
+        return lim is None or (price >= lim if side == "BUY" else price <= lim)
+
+    def modify_order(self, variety, order_id, price=None, **kw):
+        o = self.orders[order_id]
+        self.modified = getattr(self, "modified", []) + [(o["sym"], price)]
+        if o["status"] != "OPEN":
+            return order_id
+        o["price"] = price
+        if o["sym"] not in self.unfilled and self._price_ok(o["sym"], o["side"], price):
+            add = o["qty"] - o["filled"]
+            o["filled"], o["status"] = o["qty"], "COMPLETE"
+            self.net[o["sym"]] = self.net.get(o["sym"], 0) + (add if o["side"] == "BUY" else -add)
+        return order_id
+
     # used by FakeOM
     def submit(self, sym, side, qty, price, product="NRML"):
         self.calls.append((sym, side, qty))
@@ -55,10 +72,12 @@ class Exchange:
             return False, "rejected"
         oid = f"o{len(self.orders) + 1}"
         capped = sym in self.partial and self._partial_side.setdefault(sym, side) == side
-        fill = 0 if sym in self.unfilled else min(qty, self.partial[sym] if capped else qty)
+        fill = 0 if sym in self.unfilled or not self._price_ok(sym, side, price) else \
+            min(qty, self.partial[sym] if capped else qty)
         if capped:
             self.partial[sym] -= fill          # total that can fill on the first side traded
-        self.orders[oid] = {"status": "COMPLETE" if fill == qty else "OPEN", "filled": fill, "price": price}
+        self.orders[oid] = {"status": "COMPLETE" if fill == qty else "OPEN", "filled": fill, "price": price,
+                            "sym": sym, "side": side, "qty": qty}
         if fill:
             self.net[sym] = self.net.get(sym, 0) + (fill if side == "BUY" else -fill)
         return True, oid

@@ -61,7 +61,7 @@ class EntryUnwind(Quiet):
         ex = EntryExchange(reject={"S2"})
         res = self.place(ex)
         self.assertEqual(res["status"], "partial")
-        unwind = ex.calls[4:]
+        unwind = [c for c in ex.calls if c[0] != "S2"][3:]           # S2 was tried (refused) before the unwind
         self.assertEqual(unwind[0], ("S1", "BUY", 65))             # the naked short goes first
         self.assertEqual({c[:2] for c in unwind[1:]}, {("L1", "SELL"), ("L2", "SELL")})
         self.assertEqual({s: q for s, q in ex.net.items() if q}, {})

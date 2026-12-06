@@ -430,10 +430,80 @@ class OrderManager:
         (logger.warning if res["ok"] else logger.error)(f"UNWIND: {res['message']}")
         return res["message"]
 
+    # Entry execution in two phases (spreads: there is no combined spread order on NSE/BSE):
+    #  1. WORK the long (hedge) legs: a limit at the mid, moved towards the ask every WORK_WAIT_SEC, never
+    #     above its cap. Not filled by the last step: cancelled, nothing else is sent, nothing is lost.
+    #  2. TAKE the short legs once every long is filled: limits stepped through the book to the circuit
+    #     limit (like a market order, with protection), never below their floor. A short that cannot be
+    #     filled within its floor: everything filled is unwound (shorts bought back first).
+    # Cap and floor: the proposal's price plus/minus ENTRY_SLACK_SHARE of the trade's max loss, split over
+    # the legs, so slippage can add at most about 10% to the planned max risk.
+    WORK_STEPS = (0.0, 0.34, 0.67, 1.0)       # share of the way from mid to the ask, per step
+    WORK_WAIT_SEC = 5
+    ENTRY_SLACK_SHARE = 0.10
+
+    def _slack(self, proposal, leg) -> float:
+        qty = max(int(leg.quantity), 1)
+        if not proposal.max_risk_inr:
+            return 0.0
+        return self.ENTRY_SLACK_SHARE * (proposal.max_risk_inr / qty) / max(len(proposal.legs), 1)
+
+    def _work_buy(self, leg, cap: float) -> str:
+        """Phase 1: work one long leg from the mid towards the ask, capped. Returns the final status."""
+        from kite.safe_exit import round_tick
+        key = f"{leg.exchange}:{leg.tradingsymbol}"
+        try:
+            q = (self._kite.quote([key]) or {}).get(key) or {}
+        except Exception:
+            q = {}
+        d = q.get("depth") or {}
+        bid = ((d.get("buy") or [{}])[0]).get("price") or 0
+        ask = ((d.get("sell") or [{}])[0]).get("price") or 0
+        if bid > 0 and ask >= bid:
+            mid = (bid + ask) / 2
+            prices = []
+            for f in self.WORK_STEPS:
+                p = min(round_tick(mid + f * (ask - mid), True), round_tick(cap, False))
+                if not prices or p > prices[-1]:
+                    prices.append(p)
+        else:
+            prices = [min(leg.price, round_tick(cap, False))]      # no book: one try at the planned price
+        leg.order_type, leg.price = "LIMIT", prices[0]
+        if not self._place_one(leg):
+            return "FAILED"
+        status = self._wait_filled(leg.order_id, timeout=self.WORK_WAIT_SEC)
+        for p in prices[1:]:
+            if status == "COMPLETE":
+                break
+            try:
+                self._kite.modify_order(variety=self._kite.VARIETY_REGULAR, order_id=leg.order_id, price=p)
+                leg.price = p
+            except Exception as e:
+                logger.warning(f"Could not reprice {leg.tradingsymbol}: {e}")
+            status = self._wait_filled(leg.order_id, timeout=self.WORK_WAIT_SEC)
+        if status != "COMPLETE":
+            self._cancel_quiet(leg.order_id)
+            status = self._wait_filled(leg.order_id, timeout=5)   # settle: cancelled, or filled meanwhile
+        leg.kite_status = status
+        self._settle(leg)
+        return status
+
+    def _take_sell(self, leg, floor: float) -> bool:
+        """Phase 2: fill one short leg with stepped limits, never below the floor. True if fully filled."""
+        from kite.safe_exit import close_one
+        r = close_one(self._kite, self, leg.tradingsymbol, leg.exchange, "SELL", int(leg.quantity),
+                      leg.tag, product=leg.product, worst=floor)
+        leg.order_id = r.get("order_id") or leg.order_id
+        leg.filled_quantity = r["filled"]
+        leg.average_price = r["avg"] or leg.average_price
+        leg.kite_status = "COMPLETE" if r["filled"] >= int(leg.quantity) else ("PARTIAL" if r["filled"] else "FAILED")
+        leg.kite_error = r.get("error") or ""
+        return leg.kite_status == "COMPLETE"
+
     def _place_legs_safely(self, proposal, placed: list, failed: list) -> None:
         """
-        Buy legs first, each confirmed filled before the next step. Short legs go only after every
-        buy is filled, so a failed hedge never leaves a naked short. A failure after a fill unwinds it.
+        Longs (the hedge) first, worked from the mid; shorts only after every long is filled, taken with
+        stepped limits, so a failed hedge never leaves a naked short. A failure after a fill unwinds it.
         """
         buys = [l for l in proposal.legs if l.transaction_type == "BUY"]
         sells = [l for l in proposal.legs if l.transaction_type == "SELL"]
@@ -446,19 +516,21 @@ class OrderManager:
             note = self._unwind(proposal.legs)
             failed.append({"tradingsymbol": leg.tradingsymbol, "error": f"{why}; unwind: {note}"})
 
-        for leg in buys + sells:
-            what = "buy" if leg.transaction_type == "BUY" else "sell"
-            if not self._place_one(leg):
-                fail(leg, f"Kite rejected the {what} leg ({getattr(leg, 'kite_error', 'no reason given')})")
+        planned = {id(l): l.price for l in proposal.legs}
+        for leg in buys:
+            status = self._work_buy(leg, planned[id(leg)] + self._slack(proposal, leg))
+            if status == "FAILED" and not leg.order_id:
+                fail(leg, f"Kite rejected the buy leg ({getattr(leg, 'kite_error', 'no reason given')})")
                 return
-            status = self._wait_filled(leg.order_id)
             if status != "COMPLETE":
-                self._cancel_quiet(leg.order_id)
-                status = self._wait_filled(leg.order_id, timeout=5)   # settle: cancelled, or filled meanwhile
-            leg.kite_status = status
-            self._settle(leg)
-            if status != "COMPLETE":
-                fail(leg, f"{what} leg {status}" + (f" ({leg.filled_quantity} filled)" if leg.filled_quantity else ""))
+                fail(leg, f"buy leg not filled up to its price cap ({status})"
+                     + (f", {leg.filled_quantity} filled" if leg.filled_quantity else ""))
+                return
+            record(leg)
+        for leg in sells:
+            if not self._take_sell(leg, planned[id(leg)] - self._slack(proposal, leg)):
+                fail(leg, f"sell leg filled {leg.filled_quantity} of {leg.quantity} within its price floor"
+                     + (f" ({leg.kite_error})" if leg.kite_error else ""))
                 return
             record(leg)
 

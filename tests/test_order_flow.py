@@ -26,8 +26,13 @@ class FakeKite:
     def orders(self):
         return []
 
+    def quote(self, keys):
+        return {k: {"last_price": 850.0, "depth": {"buy": [{"price": 849.0}], "sell": [{"price": 851.0}]}}
+                for k in keys}
+
     def order_history(self, oid):
-        return [{"status": "COMPLETE"}]
+        kw = self.calls[int(oid.replace("OID", "")) - 1]       # like Kite: what filled, at what price
+        return [{"status": "COMPLETE", "filled_quantity": kw["quantity"], "average_price": kw.get("price") or 0}]
 
 
 class FakeRisk:

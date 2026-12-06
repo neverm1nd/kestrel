@@ -30,6 +30,9 @@ MARK_TO_MIN = 15 * 60 + 14            # 15:15 square-off: the entry day's mark i
 SETTLE_FROM_MIN = 20 * 60 + 30        # after the 19:45 data update has the day's closes
 SETTLE_FALLBACK_DAYS = 3              # no official close by then: settle at the 15:25 spot of expiry day
 _lock = threading.Lock()
+# Big-gap days: the index opened 1%+ away from yesterday's close. Over 2016-26 such days swung 20-30% more
+# than India VIX implied (research/global_cues.py), so picks on them are flagged to see if they do worse.
+BIG_GAP_PCT = 1.0
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ideas (
@@ -53,7 +56,8 @@ def _db(path: Path | None = None) -> sqlite3.Connection:
     con.row_factory = sqlite3.Row
     con.executescript(SCHEMA)
     cols = {r[1] for r in con.execute("PRAGMA table_info(ideas)")}
-    for c, kind in (("pnl_eod", "REAL"), ("cost_eod", "REAL"), ("play", "TEXT"), ("slot", "TEXT")):
+    for c, kind in (("pnl_eod", "REAL"), ("cost_eod", "REAL"), ("play", "TEXT"), ("slot", "TEXT"),
+                    ("gap_pct", "REAL"), ("us_ret", "REAL")):
         if c not in cols:
             con.execute(f"ALTER TABLE ideas ADD COLUMN {c} {kind}")
     return con
@@ -70,10 +74,52 @@ def _intrinsic(leg, s: float) -> float:
 
 # ── Recording ─────────────────────────────────────────────────────
 
+def big_gap(gap) -> bool:
+    return gap is not None and abs(gap) >= BIG_GAP_PCT
+
+
+def open_gaps(kite, symbols) -> dict[str, float]:
+    """Today's opening gap (%, open vs yesterday's close) of each index or stock, from one Kite quote."""
+    from scanner.morning_picks import _spot_key
+    keys = {s: _spot_key(s) for s in set(symbols)}
+    try:
+        q = kite.quote(list(keys.values())) or {}
+    except Exception as e:
+        logger.warning(f"Opening gaps not read: {e}")
+        return {}
+    out = {}
+    for s, k in keys.items():
+        o = (q.get(k) or {}).get("ohlc") or {}
+        if (o.get("open") or 0) > 0 and (o.get("close") or 0) > 0:
+            out[s] = round((o["open"] / o["close"] - 1) * 100, 2)
+    return out
+
+
+def us_move(day: date) -> float | None:
+    """S&P 500 close-to-close move (%) of the last US session before `day` (it ends 01:30-02:30 IST)."""
+    try:
+        from levels import macro
+        g = macro.load_global("SP500")
+        c = g["close"][g.index < datetime(day.year, day.month, day.day)]
+        return round((c.iloc[-1] / c.iloc[-2] - 1) * 100, 2) if len(c) >= 2 else None
+    except Exception:
+        return None
+
+
+def gap_note(symbol: str, gap) -> str:
+    """One line for a pick message on a big-gap day, else ''."""
+    if not big_gap(gap):
+        return ""
+    return (f"big-gap day: {symbol} opened {gap:+.1f}% vs yesterday. Days like this swung 20-30% more than VIX "
+            f"implied (2016-26); tracked separately in the report.")
+
+
 def record(day: date, priced: dict, origin: str | None, sent: dict[str, str], post_skip: dict[str, str],
-           db: Path | None = None, slot: str = "09:30") -> int:
+           db: Path | None = None, slot: str = "09:30", gaps: dict | None = None, us: float | None = None) -> int:
     """Store every priced idea of one pick run (slot = its time). sent: idea id -> paper or proposal id;
-    post_skip: idea id -> why a selected idea was not sent. Returns the number of ideas stored."""
+    post_skip: idea id -> why a selected idea was not sent; gaps: symbol -> opening gap %; us: last S&P move %.
+    Returns the number of ideas stored."""
+    gaps = gaps or {}
     from scanner.morning_picks import _spot_key, play_name
     ideas = priced.get("ideas", [])
     stored = errors = 0
@@ -95,7 +141,8 @@ def record(day: date, priced: dict, origin: str | None, sent: dict[str, str], po
                 "INSERT OR REPLACE INTO ideas (uid, day, idea_id, symbol, setup, strategy, direction, expiry, legs,"
                 " spot, spot_key, lot, net, max_profit, max_loss, pop, ev, ev_net, score, pop_market, edge, iv_rv,"
                 " entry_half_spread, selected, sent, pid, skip_reason, first_seen, invalid_below, invalid_above,"
-                " status, marks, play, slot) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " status, marks, play, slot, gap_pct, us_ret)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (uid, day.isoformat(), i.get("id"), i["symbol"], i.get("setup"),
                  i.get("strategy"), i.get("direction"), i.get("expiry"), json.dumps(legs), i.get("spot"),
                  _spot_key(i["symbol"]), i.get("lot"), i.get("net"), i.get("max_profit"), i.get("max_loss"),
@@ -103,7 +150,8 @@ def record(day: date, priced: dict, origin: str | None, sent: dict[str, str], po
                  (i.get("edge") or {}).get("grade"), vol.get("iv_rv"), round(half, 2),
                  int(bool(i.get("selected"))), int(i.get("id") in sent), sent.get(i.get("id")),
                  post_skip.get(i.get("id")) or i.get("skip_reason"), int(seen is None),
-                 i.get("invalid_below"), i.get("invalid_above"), "open", "[]", i.get("play") or play_name(i), slot))
+                 i.get("invalid_below"), i.get("invalid_above"), "open", "[]", i.get("play") or play_name(i), slot,
+                 gaps.get(i["symbol"]), us))
             stored += 1
         con.execute("INSERT OR REPLACE INTO pick_runs VALUES (?,?,?,?,?,?,?,?)",
                     (day.isoformat(), slot, origin, len(ideas), sum(1 for i in ideas if i.get("selected")),
@@ -341,6 +389,17 @@ def report_text(db: Path | None = None) -> str:
         lines.append("By strategy (held to expiry):")
         for k, vs in sorted(by.items(), key=lambda kv: -len(kv[1])):
             lines.append(f"  {k}: {len(vs)} ideas, {sum(vs) / len(vs):+.3f}R")
+    split = {"Big-gap days": [], "Other days": []}
+    with _lock, _db(db) as con:
+        for r in con.execute("SELECT * FROM ideas WHERE first_seen=1 AND status='settled' AND gap_pct IS NOT NULL"):
+            r = dict(r)
+            lot = r["lot"] or 1
+            split["Big-gap days" if big_gap(r["gap_pct"]) else "Other days"].append(
+                (r["pnl_hold"] * lot - r["cost_hold"]) / (r["max_loss"] * lot))
+    if any(split.values()):
+        lines.append(f"Opening gap of {BIG_GAP_PCT:.0f}%+ vs not (held to expiry):")
+        for k, vs in split.items():
+            lines.append(f"  {k}: {len(vs)} ideas" + (f", {sum(vs) / len(vs):+.3f}R" if vs else ""))
     if s["all"]:
         lines.append(f"Real spread paid at entry: {s['all']['spread_r']:.3f}R per trade on average.")
     if s["settled"] < 50:
@@ -378,6 +437,8 @@ def day_report(day: date, db: Path | None = None) -> str | None:
         x = _same_day_rupees(r)
         real = " · placed for real" if r["taken"] else ""
         name = f"{r.get('play') or '?'} · {r['symbol']} {r['strategy']} ({r.get('slot') or '09:30'})"
+        if big_gap(r.get("gap_pct")):
+            name += f" [big gap {r['gap_pct']:+.1f}%]"
         if x is None:
             lines.append(f"{name}: not valued (Kite was not logged in at 15:10){real}")
         else:
@@ -400,6 +461,13 @@ def day_report(day: date, db: Path | None = None) -> str | None:
         for k, vs in sorted(by.items(), key=lambda kv: -len(kv[1])):
             lines.append(f"  {k}: {len(vs)} trades, ₹{sum(v[0] for v in vs):+,.0f}, "
                          f"average {sum(v[1] for v in vs) / len(vs):+.3f}R")
+        gapped = [(r, v) for r, v in hv if r.get("gap_pct") is not None]
+        if gapped:
+            for label, part in ((f"Big-gap days ({BIG_GAP_PCT:.0f}%+ open)", [v for r, v in gapped if big_gap(r["gap_pct"])]),
+                                ("Other days", [v for r, v in gapped if not big_gap(r["gap_pct"])])):
+                lines.append(f"  {label}: {len(part)} trades" + (
+                    f", ₹{sum(v[0] for v in part):+,.0f}, average {sum(v[1] for v in part) / len(part):+.3f}R"
+                    if part else ""))
     lines.append("Held-to-expiry results and the model check: /forward.")
     return "\n".join(lines)
 

@@ -18,6 +18,7 @@ import csv
 import io
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import date, timedelta
 from pathlib import Path
@@ -60,6 +61,31 @@ def _fetch_stooq(sym: str) -> list:
         return parse_stooq(r.read().decode("utf-8", errors="replace"))
 
 
+YAHOO_CHART = "https://query1.finance.yahoo.com/v8/finance/chart/{t}?period1={p1}&period2={p2}&interval=1d"
+
+
+def _fetch_yahoo(ticker: str, start: str = "2010-01-01") -> list:
+    """Daily history from Yahoo's chart endpoint (no extra package). Dates are the exchange's own."""
+    import json as _json
+    from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+    p1 = int(_dt.fromisoformat(start).replace(tzinfo=_tz.utc).timestamp())
+    p2 = int(time.time()) + 86400
+    url = YAHOO_CHART.format(t=urllib.parse.quote(ticker), p1=p1, p2=p2)
+    req = urllib.request.Request(url, headers={"User-Agent": HEADERS["User-Agent"]})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        res = _json.loads(r.read())["chart"]["result"][0]
+    off = int(res["meta"].get("gmtoffset") or 0)
+    q = res["indicators"]["quote"][0]
+    rows = []
+    for i, ts in enumerate(res.get("timestamp") or []):
+        o, h, l, c = q["open"][i], q["high"][i], q["low"][i], q["close"][i]
+        if None in (o, h, l, c):
+            continue
+        d = (_dt.fromtimestamp(ts, _tz.utc) + _td(seconds=off)).date().isoformat()
+        rows.append({"date": d, "open": float(o), "high": float(h), "low": float(l), "close": float(c)})
+    return rows
+
+
 def _fetch_yf(ticker: str) -> list:
     import yfinance as yf  # optional
     df = yf.Ticker(ticker).history(period="max", auto_adjust=False)
@@ -76,6 +102,11 @@ def fetch_global(log=print) -> dict:
             rows = _fetch_stooq(stooq_sym)
         except Exception as e:
             err = f"stooq: {e}"
+        if len(rows) < 100:
+            try:
+                rows = _fetch_yahoo(yf_ticker)
+            except Exception as e:
+                err += f"; yahoo: {e}"
         if len(rows) < 100:
             try:
                 rows = _fetch_yf(yf_ticker)

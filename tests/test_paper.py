@@ -196,5 +196,51 @@ class DayReport(unittest.TestCase):
         self.assertIn("not valued", fl.day_report(date(2026, 12, 7), db=self.db))
 
 
+class BigGap(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.db = Path(self.dir.name) / "f.db"
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def test_gap_from_quote(self):
+        kite = SimpleNamespace(quote=lambda keys: {"NSE:NIFTY 50": {"ohlc": {"open": 25957.0, "close": 25700.0}},
+                                                   "NSE:BANKNIFTY": {"ohlc": {"open": 0, "close": 0}}})
+        with mock.patch("scanner.morning_picks._spot_key",
+                        side_effect=lambda s: {"NIFTY": "NSE:NIFTY 50", "BANKNIFTY": "NSE:BANKNIFTY"}[s]):
+            g = fl.open_gaps(kite, ["NIFTY", "BANKNIFTY", "NIFTY"])
+        self.assertEqual(g, {"NIFTY": 1.0})                       # no open yet: not guessed
+        self.assertTrue(fl.big_gap(1.0) and fl.big_gap(-1.4))
+        self.assertFalse(fl.big_gap(0.99) or fl.big_gap(None))
+        self.assertIn("opened +1.0%", fl.gap_note("NIFTY", 1.0))
+        self.assertEqual(fl.gap_note("NIFTY", 0.3), "")
+
+    def test_failed_quote_gives_no_gaps(self):
+        def boom(keys):
+            raise Exception("not logged in")
+        self.assertEqual(fl.open_gaps(SimpleNamespace(quote=boom), ["NIFTY"]), {})
+
+    def test_flag_stored_and_reported(self):
+        d = date(2026, 12, 7)
+        fl.record(d, {"ideas": [idea()]}, "rules", {"nifty-bull_call-break_up-w6": "paper-20261207-1"}, {},
+                  db=self.db, gaps={"NIFTY": -1.3}, us=-1.8)
+        fl.mark(FakeKite({"NIFTY26D1525800CE": 263.0, "NIFTY26D1526100CE": 128.0}, 25750.0), d, db=self.db)
+        import sqlite3
+        row = sqlite3.connect(self.db).execute("SELECT gap_pct, us_ret FROM ideas").fetchone()
+        self.assertEqual(row, (-1.3, -1.8))
+        text = fl.day_report(d, db=self.db)
+        self.assertIn("[big gap -1.3%]", text)
+        self.assertIn("Big-gap days (1%+ open): 1 trades", text)
+        self.assertIn("Other days: 0 trades", text)
+
+    def test_us_move_uses_the_previous_session(self):
+        import pandas as pd
+        g = pd.DataFrame({"close": [100.0, 102.0, 99.96]},
+                         index=pd.to_datetime(["2026-12-03", "2026-12-04", "2026-12-07"]))
+        with mock.patch("levels.macro.load_global", return_value=g):
+            self.assertEqual(fl.us_move(date(2026, 12, 7)), 2.0)   # Friday's US session, not Monday's
+
+
 if __name__ == "__main__":
     unittest.main()

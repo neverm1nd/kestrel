@@ -57,7 +57,8 @@ def _db(path: Path | None = None) -> sqlite3.Connection:
     con.executescript(SCHEMA)
     cols = {r[1] for r in con.execute("PRAGMA table_info(ideas)")}
     for c, kind in (("pnl_eod", "REAL"), ("cost_eod", "REAL"), ("play", "TEXT"), ("slot", "TEXT"),
-                    ("gap_pct", "REAL"), ("us_ret", "REAL")):
+                    ("gap_pct", "REAL"), ("us_ret", "REAL"), ("day_band", "TEXT"), ("swing_mult", "REAL"),
+                    ("events", "TEXT")):
         if c not in cols:
             con.execute(f"ALTER TABLE ideas ADD COLUMN {c} {kind}")
     return con
@@ -115,11 +116,13 @@ def gap_note(symbol: str, gap) -> str:
 
 
 def record(day: date, priced: dict, origin: str | None, sent: dict[str, str], post_skip: dict[str, str],
-           db: Path | None = None, slot: str = "09:30", gaps: dict | None = None, us: float | None = None) -> int:
+           db: Path | None = None, slot: str = "09:30", gaps: dict | None = None, us: float | None = None,
+           days: dict | None = None) -> int:
     """Store every priced idea of one pick run (slot = its time). sent: idea id -> paper or proposal id;
     post_skip: idea id -> why a selected idea was not sent; gaps: symbol -> opening gap %; us: last S&P move %.
     Returns the number of ideas stored."""
     gaps = gaps or {}
+    days = days or {}            # symbol -> core.day_type classification
     from scanner.morning_picks import _spot_key, play_name
     ideas = priced.get("ideas", [])
     stored = errors = 0
@@ -141,8 +144,8 @@ def record(day: date, priced: dict, origin: str | None, sent: dict[str, str], po
                 "INSERT OR REPLACE INTO ideas (uid, day, idea_id, symbol, setup, strategy, direction, expiry, legs,"
                 " spot, spot_key, lot, net, max_profit, max_loss, pop, ev, ev_net, score, pop_market, edge, iv_rv,"
                 " entry_half_spread, selected, sent, pid, skip_reason, first_seen, invalid_below, invalid_above,"
-                " status, marks, play, slot, gap_pct, us_ret)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " status, marks, play, slot, gap_pct, us_ret, day_band, swing_mult, events)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (uid, day.isoformat(), i.get("id"), i["symbol"], i.get("setup"),
                  i.get("strategy"), i.get("direction"), i.get("expiry"), json.dumps(legs), i.get("spot"),
                  _spot_key(i["symbol"]), i.get("lot"), i.get("net"), i.get("max_profit"), i.get("max_loss"),
@@ -151,7 +154,9 @@ def record(day: date, priced: dict, origin: str | None, sent: dict[str, str], po
                  int(bool(i.get("selected"))), int(i.get("id") in sent), sent.get(i.get("id")),
                  post_skip.get(i.get("id")) or i.get("skip_reason"), int(seen is None),
                  i.get("invalid_below"), i.get("invalid_above"), "open", "[]", i.get("play") or play_name(i), slot,
-                 gaps.get(i["symbol"]), us))
+                 gaps.get(i["symbol"]), us, (days.get(i["symbol"]) or {}).get("band"),
+                 (days.get(i["symbol"]) or {}).get("swing_mult"),
+                 ",".join((days.get(i["symbol"]) or {}).get("events") or []) or None))
             stored += 1
         con.execute("INSERT OR REPLACE INTO pick_runs VALUES (?,?,?,?,?,?,?,?)",
                     (day.isoformat(), slot, origin, len(ideas), sum(1 for i in ideas if i.get("selected")),
@@ -396,6 +401,15 @@ def report_text(db: Path | None = None) -> str:
             lot = r["lot"] or 1
             split["Big-gap days" if big_gap(r["gap_pct"]) else "Other days"].append(
                 (r["pnl_hold"] * lot - r["cost_hold"]) / (r["max_loss"] * lot))
+    with _lock, _db(db) as con:
+        bands: dict[str, list] = {}
+        for r in con.execute("SELECT * FROM ideas WHERE first_seen=1 AND status='settled' AND day_band IS NOT NULL"):
+            r = dict(r)
+            lot = r["lot"] or 1
+            bands.setdefault(r["day_band"], []).append((r["pnl_hold"] * lot - r["cost_hold"]) / (r["max_loss"] * lot))
+    if bands:
+        lines.append("By day type (held to expiry): " + ", ".join(
+            f"{b} {len(bands[b])} ({sum(bands[b]) / len(bands[b]):+.3f}R)" for b in ("quiet", "normal", "wide") if b in bands))
     if any(split.values()):
         lines.append(f"Opening gap of {BIG_GAP_PCT:.0f}%+ vs not (held to expiry):")
         for k, vs in split.items():
@@ -439,6 +453,10 @@ def day_report(day: date, db: Path | None = None) -> str | None:
         name = f"{r.get('play') or '?'} · {r['symbol']} {r['strategy']} ({r.get('slot') or '09:30'})"
         if big_gap(r.get("gap_pct")):
             name += f" [big gap {r['gap_pct']:+.1f}%]"
+        if r.get("day_band") and r["day_band"] != "normal":
+            name += f" [{r['day_band']} day]"
+        if r.get("events"):
+            name += f" [event: {r['events']}]"
         if x is None:
             lines.append(f"{name}: not valued (Kite was not logged in at 15:10){real}")
         else:
@@ -468,6 +486,11 @@ def day_report(day: date, db: Path | None = None) -> str | None:
                 lines.append(f"  {label}: {len(part)} trades" + (
                     f", ₹{sum(v[0] for v in part):+,.0f}, average {sum(v[1] for v in part) / len(part):+.3f}R"
                     if part else ""))
+        banded = [(r, v) for r, v in hv if r.get("day_band")]
+        if banded:
+            parts = [f"{b} {len(vs)} ({sum(v[1] for v in vs) / len(vs):+.2f}R)"
+                     for b in ("quiet", "normal", "wide") for vs in [[v for r, v in banded if r["day_band"] == b]] if vs]
+            lines.append("  By day type: " + ", ".join(parts))
     lines.append("Held-to-expiry results and the model check: /forward.")
     return "\n".join(lines)
 

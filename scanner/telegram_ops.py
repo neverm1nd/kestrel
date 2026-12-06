@@ -571,6 +571,12 @@ def _premarket_lines() -> str:
         lines.append(f"Log in to Kite: {login_link()}")
     if _automation("morning_picks", True):
         lines.append("9:30 picks: on (Kite login needed).")
+    try:
+        from core import day_type
+        from scanner.options_chain import today_ist
+        lines.append(day_type.text(day_type.live("NIFTY", today_ist()), "NIFTY") + " (before the open)")
+    except Exception as e:
+        logger.warning(f"Day type not computed: {e}")
     net = _net_rows()
     if net:
         from scanner import sessions

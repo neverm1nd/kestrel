@@ -41,6 +41,8 @@ Report: `data/backtest/options_20261206/report.md`. Rerun: `python -m research.o
 | EXPIRY GUARD | manages open credit spreads on expiry day (stop-loss, 15:10 alert); opens nothing |
 | ENGINE30 | older 30-minute NIFTY/BANKNIFTY proposal engine; switched off (`engine_proposals: false`) |
 | OI WATCH | open-interest spike scanner; information only |
+| DAY TYPE | before each pick: expected swing (QUIET / NORMAL / WIDE vs what VIX implies) and events (RBI, Budget, election, US Fed, US CPI from `config/events.yaml`). Information and paper-log tag only; it changes no trade yet. Research: `python -m research.day_type` |
+| BIG GAP | a pick on a day its index opened 1%+ from yesterday's close is flagged and reported separately. Research: `python -m research.global_cues` |
 
 ## Safety (applies to everything)
 

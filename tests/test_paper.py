@@ -234,6 +234,19 @@ class BigGap(unittest.TestCase):
         self.assertIn("Big-gap days (1%+ open): 1 trades", text)
         self.assertIn("Other days: 0 trades", text)
 
+    def test_day_type_stored_and_tagged(self):
+        d = date(2026, 12, 7)
+        day = {"band": "wide", "swing_mult": 1.4, "events": ["rbi"]}
+        fl.record(d, {"ideas": [idea()]}, "rules", {"nifty-bull_call-break_up-w6": "paper-20261207-1"}, {},
+                  db=self.db, days={"NIFTY": day})
+        fl.mark(FakeKite({"NIFTY26D1525800CE": 263.0, "NIFTY26D1526100CE": 128.0}, 25750.0), d, db=self.db)
+        import sqlite3
+        self.assertEqual(sqlite3.connect(self.db).execute("SELECT day_band, swing_mult, events FROM ideas").fetchone(),
+                         ("wide", 1.4, "rbi"))
+        text = fl.day_report(d, db=self.db)
+        self.assertIn("[wide day] [event: rbi]", text)
+        self.assertIn("By day type: wide 1", text)
+
     def test_us_move_uses_the_previous_session(self):
         import pandas as pd
         g = pd.DataFrame({"close": [100.0, 102.0, 99.96]},

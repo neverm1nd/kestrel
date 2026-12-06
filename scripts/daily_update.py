@@ -80,6 +80,7 @@ def main() -> int:
         "Market context": run("Market context", ["scripts/fetch_macro.py", "--start", start]),
         "Level scan": run("Level scan", ["scripts/run_level_scan.py"] + ([] if kite_logged_in() else ["--offline"])),
         **({"MCX candles": run("MCX candles", ["scripts/fetch_mcx.py"])} if kite_logged_in() else {}),
+        **({"Minute candles": run("Minute candles", ["scripts/fetch_minute.py"])} if kite_logged_in() else {}),
         "Chart data pack": run("Chart data pack", ["scripts/chart_trader_report.py"]),
         "Probability model": run("Probability model", ["scripts/run_prob_model.py"]),
     }

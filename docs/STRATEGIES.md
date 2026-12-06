@@ -50,7 +50,7 @@ Report: `data/backtest/options_20261206/report.md`. Rerun: `python -m research.o
 | Name | Does |
 |---|---|
 | TRAIL LADDER | stop at -50% of max loss, moved up as profit grows; level-break exit at 15:20 |
-| LOSS GUARD | daily loss limit Rs 40,000: alerts at 50% and 80%, entries locked and all options flattened at 100% |
+| LOSS GUARD | daily loss limit (1% of the account, see DAY/WEEK/MONTH LIMITS): alerts at 50% and 80%, entries locked and all options flattened at 100% |
 | SQUARE-OFF | all NSE/BSE options closed at 15:15, MCX options 15 minutes before the MCX close; no cancel |
 | DAY/WEEK/MONTH LIMITS | whole account (manual and Kestrel trades, F&O, MCX, stocks): no new trades for the day after a loss of 1% of the account, the rest of the week after 2.5%, or the month after 5% (`risk.loss_limits_pct`; each % of the account value when the period began, so the rupee limits move with the account: about ₹58,800 / ₹1,47,000 / ₹2,94,000 on 6 Dec 2026); risk per trade halved once half the week or month limit is lost |
 | ACCOUNT P&L | data/account_pnl.json: each day's whole-account P&L, recorded from Kite at the F&O close and after MCX closes (charges estimated), replaced by exact figures from Zerodha contract notes (scripts/import_contract_notes.py). Drawdown is measured against the account value from Kite, not capital_allocated |
@@ -81,3 +81,12 @@ be blocked", so the reports show whether each rule saves money.
 - Manual positions with a stop-loss order covering them get a plan automatically. At each level Kestrel sends an alert with [Do it] [Skip] (NSE/BSE F&O; MCX gets instructions only). Nothing is sent to Kite without the tap. On a tap it re-checks (next step, position open, price not more than 0.25R back below the level, risk rules), moves the stops first (if any move fails, it adds nothing), buys with a limit at most 3% above the level, then places a stop for what filled. It also warns when you add to a losing position.
 - Kestrel's picks are sized from the same 0.5% of the account, but trade 1 lot until their play is promoted.
 - Trend filter for adds: research/intraday_trend.py (minute data, thresholds from 2016-2021, judged on 2022+). No measure passed on NIFTY, BANKNIFTY or SENSEX (best held-out t about 1.9; BANKNIFTY momentum turned slightly negative after 2022), so adds are price-based only. Re-run yearly.
+
+## IDEA READER (scanner/ideas.py)
+- Share an X post (link, screenshot, or both) to the Telegram bot with your view in the caption or the next message ("skip" for none). /idea SYMBOL VIEW checks a view with no post.
+- Claude Sonnet 5.5 reads the post and chart (symbol, direction, levels, time frame). Kestrel's checks are computed from its own data, not by Claude: level zones, trend, strength vs NIFTY, futures OI buildup, stock-option OI, delivery %, MWPL/ban, events and expiry, NIFTY, your open positions. Each is for, against or a note; Claude writes a short overall line. Advice only, never traded.
+- Every idea is scored after 1, 5 and 20 sessions (scripts/score_ideas.py in the evening update): /ideas stats gives scorecards by account, for your views, and for Kestrel's for/against count; a monthly summary goes to Telegram. Cost about ₹1-1.5 per post (/ideas cost).
+- X posts are read through X's public oEmbed endpoint (text only, no API, no scraping).
+
+## ACCUMULATION research (research/accumulation.py) — not traded
+- Slow 10-day futures OI buildup in stocks, with no news, plus basis, option, IV, delivery and MWPL rules fixed in advance. Development 2017-2023: OI rules only +0.78% vs market at 20 days (t 1.74, 6/7 years), all rules 26 signals. Holdout 2024-26 (run once, 2026-12-06): OI rules only -0.03% (109 signals), all rules +0.04% (14). No edge: used only as a context line in the idea reader.

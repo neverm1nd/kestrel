@@ -293,7 +293,35 @@ def _kestrel_symbols() -> set:
     return out
 
 
+def _idea_bg(bot: _Bot, msg: dict) -> None:
+    """Shared posts and views: Claude takes 10-30 seconds, so off the poll thread."""
+    from scanner import ideas
+    try:
+        bot.call("sendChatAction", {"chat_id": bot.chat_id, "action": "typing"}, timeout=10)
+    except Exception:
+        pass
+    try:
+        reply = ideas.on_message(bot, msg, _kite())
+    except Exception as e:
+        logger.warning(f"Idea reader: {e}")
+        reply = f"Couldn't check that post: {e}"
+    if reply:
+        bot.send(reply)
+
+
 def _on_command(text: str) -> str | None:
+    if text.startswith("/ideas ask"):
+        from scanner import ideas
+        q = text[len("/ideas ask"):].strip()
+        if not q:
+            return "Ask something, e.g. /ideas ask what have I said about banknifty this month?"
+        return _in_background(lambda: ideas.ask(q), "Looking through your ideas. The answer follows.")
+    if text.split()[0] == "/ideas":
+        from scanner import ideas
+        return ideas.command(text, today_ist())
+    if text.split()[0] in ("/hold", "/unhold", "/holds"):
+        from core import positional
+        return positional.command(_kite(), text, today_ist())
     if text.startswith("/size"):
         from scanner import size_command
         return size_command.run(_kite(), text)
@@ -301,6 +329,9 @@ def _on_command(text: str) -> str | None:
         return ("Commands: /health (is Kestrel connected to Kite), /status (today's P&L and limit), /positions, "
                 "/picks (price ideas now and send picks), /trail (trailing stops), /forward (forward test of the picks), /review (this week's review), "
                 "/size (lots and pyramid plan from your account and stop, e.g. /size NIFTY 26000 CE buy 120 stop 90), "
+                "/hold SYMBOL (keep an NRML option through the square-off until expiry), /unhold, /holds, "
+                "Ideas: share an X post or chart screenshot here with your view; /idea SYMBOL VIEW to check your own view; "
+                "/ideas (recent), /ideas N, /ideas stats, /ideas cost, /ideas ask QUESTION. "
                 "/stop (lock new entries for today), /test (sample proposal, no order), /help. Unlock on the dashboard.")
     if text == "/health":
         from scanner import connection_watch as cw
@@ -356,7 +387,11 @@ def _poll(bot: _Bot) -> None:
                     if str(msg["chat"]["id"]) != bot.chat_id:
                         continue
                     text = (msg.get("text") or "").strip().lower()
-                    _log("in", "message", msg.get("text") or "")
+                    _log("in", "message", msg.get("text") or msg.get("caption") or ("(photo)" if msg.get("photo") else ""))
+                    from scanner import ideas
+                    if ideas.wants(msg):
+                        threading.Thread(target=_idea_bg, args=(bot, msg), daemon=True).start()
+                        continue
                     if text == "/test":
                         bot.send(TEST_TEXT, TEST_BUTTONS)
                         continue

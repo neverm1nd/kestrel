@@ -4,7 +4,9 @@ End-of-day square-off of OPTION positions, so nothing is carried overnight.
   NSE (NFO) and BSE (BFO) options: closed at 15:15 on trading days.
   MCX options: closed 15 minutes before the MCX close (23:15 during US daylight saving, 23:40 otherwise).
 
-Every option position on those exchanges is closed, MIS or NRML, placed by Kestrel or by you in Kite.
+Every option position on those exchanges is closed, MIS or NRML, placed by Kestrel or by you in Kite,
+EXCEPT NRML positions held on purpose (core/positional.py: ACCUMULATION trades, or /hold in Telegram) until
+their expiry day; on expiry day they are closed like the rest.
 Futures are not touched. There is no cancel: a warning comes 10 minutes before (with a "Close now"
 button), and at the time the positions are closed with the same safe exit as everything else (shorts
 bought back and confirmed before longs are sold, limit orders stepped through the book, then the
@@ -37,10 +39,10 @@ def sessions_for(today: date) -> list[dict]:
     out = []
     if tq.is_trading_day(today):
         out.append({"name": "NSE/BSE", "exchanges": ("NFO", "BFO"), "at": EQUITY_SQUAREOFF_MIN,
-                    "end": EQUITY_CLOSE_MIN})
+                    "end": EQUITY_CLOSE_MIN, "day": today})
     if today.weekday() < 5:
         close = sessions.mcx_close_min(today)
-        out.append({"name": "MCX", "exchanges": ("MCX",), "at": close - MCX_LEAD_MIN, "end": close})
+        out.append({"name": "MCX", "exchanges": ("MCX",), "at": close - MCX_LEAD_MIN, "end": close, "day": today})
     return out
 
 
@@ -48,22 +50,25 @@ def _hhmm(m: int) -> str:
     return f"{m // 60:02d}:{m % 60:02d}"
 
 
-def option_rows(kite, exchanges) -> list[dict]:
-    """Open option positions (any product) on these exchanges."""
+def option_rows(kite, exchanges, today: date | None = None, held: bool = False) -> list[dict]:
+    """Open option positions (any product) on these exchanges to close; held=True returns the ones kept instead."""
+    from core import positional
+    today = today or date.today()
     net = (kite.positions() or {}).get("net", []) or []
-    return [p for p in net if p.get("exchange") in exchanges and int(p.get("quantity") or 0) != 0
+    rows = [p for p in net if p.get("exchange") in exchanges and int(p.get("quantity") or 0) != 0
             and str(p.get("tradingsymbol", "")).endswith(("CE", "PE"))]
+    return [p for p in rows if positional.is_held(p, today) == held]
 
 
 def legs_of(rows: list[dict]) -> list[dict]:
-    """One leg per symbol and side; the safe exit splits it by product again."""
+    """One leg per symbol, side and product (closed in that product, exactly that quantity)."""
     agg: dict[tuple, dict] = {}
     for p in rows:
         q = int(p["quantity"])
         side = "BUY" if q > 0 else "SELL"             # BUY = long, as the entry leg would be written
-        key = (p["tradingsymbol"], side)
+        key = (p["tradingsymbol"], side, p.get("product") or "NRML")
         leg = agg.setdefault(key, {"tradingsymbol": p["tradingsymbol"], "exchange": p["exchange"],
-                                   "transaction_type": side, "quantity": 0})
+                                   "transaction_type": side, "quantity": 0, "product": key[2]})
         leg["quantity"] += abs(q)
     return list(agg.values())
 
@@ -76,11 +81,11 @@ def describe(rows: list[dict]) -> str:
 def close_session(kite, order_mgr, s: dict) -> tuple[bool, str]:
     """Close every option position of one session. (all closed, message)."""
     from kite.safe_exit import close_legs
-    rows = option_rows(kite, s["exchanges"])
+    rows = option_rows(kite, s["exchanges"], s.get("day"))
     if not rows:
         return True, f"{s['name']}: no option positions open."
-    res = close_legs(kite, order_mgr, legs_of(rows), tag=TAG)
-    left = option_rows(kite, s["exchanges"])
+    res = close_legs(kite, order_mgr, legs_of(rows), tag=TAG, use_net=False)
+    left = option_rows(kite, s["exchanges"], s.get("day"))
     if not left:
         return True, f"{s['name']} square-off done. {res['message']}"
     return False, (f"{s['name']} square-off incomplete: {res['message']}\nStill open:\n{describe(left)}\n"
@@ -116,15 +121,16 @@ def tick(kite, order_mgr, notify, now: datetime | None = None) -> list[str]:
                 events.append("nologin")
             continue
         try:
-            rows = option_rows(kite, s["exchanges"])
+            rows = option_rows(kite, s["exchanges"], s.get("day"))
         except Exception as e:
             logger.warning(f"Square-off: positions not read: {e}")
             continue
         if m < s["at"]:
             if rows and f"{key}-warn" not in _done:
                 _done.add(f"{key}-warn")
+                kept = option_rows(kite, s["exchanges"], today, held=True)
                 notify(f"SQUARE-OFF at {_hhmm(s['at'])} · {s['name']} options will be closed (no cancel):\n"
-                       f"{describe(rows)}",
+                       f"{describe(rows)}" + (f"\nKept overnight (positional hold):\n{describe(kept)}" if kept else ""),
                        [[{"text": f"Close {s['name']} now", "callback_data": f"eodnow:{s['name']}"}]])
                 events.append("warn")
             continue

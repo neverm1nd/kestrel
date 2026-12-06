@@ -83,7 +83,7 @@ def _risk_events(path: Path, start: date, end: date) -> list[str]:
 
 
 def build(day: date, risk=None, db: Path | None = None, journal_db: Path | None = None,
-          events_log: Path | None = None) -> str:
+          events_log: Path | None = None, ledger: Path | None = None) -> str:
     from core import plays
     from core.rotation import flow_side
     from scanner import forward_log as fl
@@ -98,9 +98,20 @@ def build(day: date, risk=None, db: Path | None = None, journal_db: Path | None 
     real = _real_week(journal_db or root / "data" / "journal.db", start, end)
     if real:
         pnl = sum(float(t.get("pnl_net") or 0) for t in real)
-        lines.append(f"Real trades closed: {len(real)}, P&L ₹{pnl:+,.0f}, won {sum((t.get('pnl_net') or 0) > 0 for t in real)}.")
+        lines.append(f"Kestrel's own real trades closed: {len(real)}, P&L ₹{pnl:+,.0f}, won {sum((t.get('pnl_net') or 0) > 0 for t in real)}.")
     else:
-        lines.append("Real trades closed: none.")
+        lines.append("Kestrel's own real trades closed: none.")
+    from core import account_pnl
+    acct = {d: r for d, r in account_pnl.load(ledger).items() if start.isoformat() <= d <= end.isoformat()}
+    if acct:
+        src = {"kite": "Kite, charges estimated", "contract_note": "contract note", "manual": "entered by you"}
+        days = " · ".join(f"{date.fromisoformat(d):%a} ₹{r['net']:+,.0f}" for d, r in acct.items())
+        kinds = sorted({src.get(r.get("source"), r.get("source")) for r in acct.values()})
+        lines.append(f"Whole account (all your trades): ₹{sum(r['net'] for r in acct.values()):+,.0f} · {days} "
+                     f"({', '.join(kinds)})")
+    else:
+        lines.append("Whole account: no days recorded this week (recorded from 7 Dec at each close; earlier "
+                     "weeks come from contract notes).")
     if risk is not None:
         try:
             st = risk.get_risk_state()

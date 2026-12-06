@@ -52,9 +52,11 @@ Report: `data/backtest/options_20261206/report.md`. Rerun: `python -m research.o
 | TRAIL LADDER | stop at -50% of max loss, moved up as profit grows; level-break exit at 15:20 |
 | LOSS GUARD | daily loss limit Rs 40,000: alerts at 50% and 80%, entries locked and all options flattened at 100% |
 | SQUARE-OFF | all NSE/BSE options closed at 15:15, MCX options 15 minutes before the MCX close; no cancel |
-| WEEK/MONTH LIMITS | no new trades for the rest of the week after -₹60,000, or the month after -₹1,00,000; risk per trade halved once half of either is lost |
+| DAY/WEEK/MONTH LIMITS | whole account (manual and Kestrel trades, F&O, MCX, stocks): no new trades for the day after a loss of 1% of the account, the rest of the week after 2.5%, or the month after 5% (`risk.loss_limits_pct`; each % of the account value when the period began, so the rupee limits move with the account: about ₹58,800 / ₹1,47,000 / ₹2,94,000 on 6 Dec 2026); risk per trade halved once half the week or month limit is lost |
+| ACCOUNT P&L | data/account_pnl.json: each day's whole-account P&L, recorded from Kite at the F&O close and after MCX closes (charges estimated), replaced by exact figures from Zerodha contract notes (scripts/import_contract_notes.py). Drawdown is measured against the account value from Kite, not capital_allocated |
 | COOLDOWN | 2 losing trades in a row today: no new trades until tomorrow, "Place for real" included |
-| DRAWDOWN | 10% below the equity peak: 3 trading days paused (once per drawdown); then risk per trade falls smoothly, 100% at 10% to 50% at 15% and 25% near 20%; 20%: stop |
+| DRAWDOWN | below the account's best level (`risk.drawdown_levels_pct`): 8% pauses new trades for 3 trading days (once per drawdown); from 8% risk per trade falls smoothly, to half at 12% and never below a quarter; 15% stops trading |
+| POSITION GUARD | every minute in NSE and MCX hours: a Telegram alert when any underlying's open positions (manual too) can lose more than 0.5% of the account (`risk.max_position_risk_pct`), or have no defined maximum loss. Max loss = worst expiry P&L from the average prices, or the loss to a pending stop-loss trigger. Alert only, never touches orders; again the same day only if the risk grows 25%+ |
 | SIZE = WIDTH | with 1 lot, "smaller" means a narrower spread: the rupee budget is cut and wider variants of an idea get 0 lots, so the selector takes a narrower one (paper and real alike). The VIX regime multiplier works the same way |
 | STAND ASIDE | Budget and election-result days: no new trades |
 | DIRECTION CAP | at most 2 open trades in the same direction |
@@ -72,3 +74,10 @@ be blocked", so the reports show whether each rule saves money.
 | RETIRE CALIBRATION | simulated over 200 ideas (sd 1R): a true +0.10R play is wrongly retired ~9%; zero edge ~31%; -0.10R ~70%; -0.20R ~96% (median 31 ideas) |
 | TRIAL REGISTRY | data/trials.json: every play, backtest variant, research signal and filter tested (scripts/seed_trials.py each evening). Plays count toward the hurdle; the rest is the honest record of how much was tried |
 | SLIPPAGE | each real entry is compared with the book quoted just before placing (forward_log fills table). After 5 real spreads, the ratio paid/modelled (if above 1) multiplies the spread charged when judging paper plays |
+
+## SIZING AND PYRAMIDS (core/sizing.py, scanner/size_command.py, scanner/pyramid.py)
+- Budget per position = risk.max_position_risk_pct (0.5%) of the account value. Full lots = budget / (entry-to-stop x rupees per point per lot).
+- /size in Telegram prints the lots and a 50/25/25 plan: 50% now; at +1R move all stops to entry and add 25%; at +2R move stops to +1R and add the rest. Read-only.
+- Manual positions with a stop-loss order covering them get a plan automatically. At each level Kestrel sends an alert with [Do it] [Skip] (NSE/BSE F&O; MCX gets instructions only). Nothing is sent to Kite without the tap. On a tap it re-checks (next step, position open, price not more than 0.25R back below the level, risk rules), moves the stops first (if any move fails, it adds nothing), buys with a limit at most 3% above the level, then places a stop for what filled. It also warns when you add to a losing position.
+- Kestrel's picks are sized from the same 0.5% of the account, but trade 1 lot until their play is promoted.
+- Trend filter for adds: research/intraday_trend.py (minute data, thresholds from 2016-2021, judged on 2022+). No measure passed on NIFTY, BANKNIFTY or SENSEX (best held-out t about 1.9; BANKNIFTY momentum turned slightly negative after 2022), so adds are price-based only. Re-run yearly.

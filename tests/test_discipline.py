@@ -26,6 +26,8 @@ class Discipline(unittest.TestCase):
                     "drawdown_pause_days": 3}
         rm._init_db()
         rm.live_pnl_provider = lambda: 0.0
+        rm.ledger_path = d / "ledger.json"
+        rm.value_path = d / "value.json"
         self.rm = rm
         self.n = 0
 
@@ -70,6 +72,14 @@ class Discipline(unittest.TestCase):
         self.rm.discipline(0, 0, 4.0)                                                     # recovered: reset
         self.assertFalse(r.PAUSE_FILE.exists())
         self.assertIn("drawdown_pause", self.rm.discipline(0, 0, 11.0)["blocks"])          # a new drawdown
+
+    def test_half_size_with_tighter_levels(self):
+        self.rm._risk["drawdown_levels_pct"] = {"pause": 8, "half": 12, "stop": 15}
+        self.assertEqual(self.rm.discipline(0, 0, 8.0)["size_factor"], 1.0)
+        self.assertEqual(self.rm.discipline(0, 0, 10.0)["size_factor"], 0.75)
+        self.assertEqual(self.rm.discipline(0, 0, 12.0)["size_factor"], 0.5)
+        self.assertEqual(self.rm.discipline(0, 0, 14.5)["size_factor"], 0.25)
+        self.assertIn("drawdown_pause", self.rm.discipline(0, 0, 8.5)["blocks"])
 
     def test_half_size(self):
         self.assertEqual(self.rm.discipline(0, 0, 10.0)["size_factor"], 1.0)
@@ -186,3 +196,12 @@ class WidthIsSize(unittest.TestCase):
             self.assertEqual(ev.call_args.kwargs.get("budget_factor"), 0.5)
         finally:
             t.tearDown()
+
+
+class DrawdownLevels(unittest.TestCase):
+    def test_configured_levels(self):
+        rm = r.RiskManager.__new__(r.RiskManager)
+        rm._risk = {"drawdown_levels_pct": {"pause": 8, "half": 12, "stop": 15}}
+        self.assertEqual(rm._dd_levels(), (8.0, 12.0, 15.0))
+        rm._risk = {}
+        self.assertEqual(rm._dd_levels(), (10.0, 15.0, 20.0))

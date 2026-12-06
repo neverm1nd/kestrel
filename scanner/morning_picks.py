@@ -641,6 +641,8 @@ def run(kite, order_mgr, send, today: date | None = None, force: bool = False, s
         cap = max_lots_setting()
         if cap:
             lots = min(lots, cap)
+        if pst.get("status") not in ("promoted", "scale"):
+            lots = min(lots, 1)            # unproven plays trade 1 lot; more only once the evidence promotes them
         if lots < 1:
             _post(idea, "over the risk budget at fill prices")
             continue

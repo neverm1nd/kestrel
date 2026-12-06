@@ -181,9 +181,9 @@ class Review(unittest.TestCase):
                     get_risk_state=lambda: {"weekly_pnl": -2000.0, "monthly_pnl": 5000.0, "drawdown_pct": 1.0},
                     discipline=lambda w, m, dd: {"size_reason": ""})
                 text = wr.build(date(2026, 12, 11), risk, db=db, journal_db=Path(d) / "none.db",
-                                events_log=Path(d) / "none.log")
+                                events_log=Path(d) / "none.log", ledger=Path(d) / "none.json")
         self.assertIn("WEEKLY REVIEW · 07 Dec to 11 Dec", text)
-        self.assertIn("Real trades closed: none.", text)
+        self.assertIn("Kestrel's own real trades closed: none.", text)
         self.assertIn("Week ₹-2,000 (limit -₹60,000)", text)
         self.assertIn("Paper trades: 1 ·", text)
         self.assertIn("By play: CHARTDESK·Breakout 1", text)

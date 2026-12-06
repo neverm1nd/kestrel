@@ -137,18 +137,37 @@ risk:
   max_risk_per_trade_inr: 10000      # Hard INR cap per trade
   entry_after: "09:30"               # No new entries before this time (IST). Was 11:00; 9:30 picks need it.
 
+  # === Loss limits as % of the account ===
+  # % of the whole account's value (Kite funds, equity + commodity) when the period began: the day's
+  # limit uses the value at the previous close, the week's the value before Monday, the month's the value
+  # before the 1st. They replace the rupee limits below whenever an account value has been recorded.
+  # Set 6 Dec 2026 (account ₹58,76,678): about ₹58,800 / ₹1,47,000 / ₹2,93,800.
+  loss_limits_pct:
+    daily: 1.0          # about 2 losing trades at 0.5% each
+    weekly: 2.5         # 2-3 bad days
+    monthly: 5.0        # about 1-2 months of a very good trader's return
+  # Max loss per position (manual trades too): Telegram alert when an open position can lose more than this
+  # % of the account, or has no defined maximum loss. Alert only: Kestrel never touches manual orders.
+  max_position_risk_pct: 0.5
+  # Drawdown below the account's best level: pause new trades, then risk falls smoothly (full at pause,
+  # half at half, never below a quarter), then stop.
+  drawdown_levels_pct:
+    pause: 8
+    half: 12
+    stop: 15
+
   # === Daily Limits ===
-  max_daily_loss_inr: 40000          # Stop trading for the day (set by Bhavin, 5 Dec 2026)
-  max_daily_loss_pct: 8              # 8% of capital (matches ₹40,000)
+  max_daily_loss_inr: 40000          # fallback if no account value is recorded (loss_limits_pct above applies)
+  max_daily_loss_pct: 8              # informational only, not enforced
   max_trades_per_day: 3              # Prevents overtrading
 
   # === Weekly Limits ===
-  max_weekly_loss_inr: 60000         # Stop trading for the week (raised 5 Dec 2026 to sit above the ₹40k daily limit)
-  max_weekly_loss_pct: 12
+  max_weekly_loss_inr: 90000         # fallback (loss_limits_pct applies)
+  max_weekly_loss_pct: 18            # informational only, not enforced
 
   # === Monthly Limits ===
-  max_monthly_loss_inr: 100000       # Stop trading for the month (raised 5 Dec 2026 to sit above the weekly limit)
-  max_monthly_loss_pct: 20           # Circuit breaker
+  max_monthly_loss_inr: 200000       # fallback (loss_limits_pct applies)
+  max_monthly_loss_pct: 40           # informational only, not enforced
 
   # === Position Sizing ===
   max_open_positions: 3              # Focus > diversification
@@ -159,10 +178,10 @@ risk:
   max_same_direction_positions: 2    # Don't stack 3 bearish trades
 
   # === Drawdown Circuit Breakers ===
-  drawdown_pause_10pct: true         # Pause 3 days after 10% drawdown
-  drawdown_half_size_15pct: true     # Half position size after 15%
-  drawdown_stop_20pct: true          # Stop trading, review entire system
-  drawdown_pause_days: 3             # trading days paused after a 10% drawdown (once per drawdown)
+  drawdown_pause_10pct: true         # on/off: pause at drawdown_levels_pct.pause
+  drawdown_half_size_15pct: true     # on/off: risk cut from the pause level, half at .half
+  drawdown_stop_20pct: true          # stop at drawdown_levels_pct.stop (always enforced)
+  drawdown_pause_days: 3             # trading days paused at the pause level (once per drawdown)
 
   # === Discipline (enforced on every real order since 2026-12-06) ===
   cooldown_after_losses: 2           # this many losing trades in a row today: no new trades until tomorrow

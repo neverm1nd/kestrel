@@ -243,6 +243,12 @@ def _on_callback(action: str, arg: str) -> str:
         from scanner import expiry_monitor
         return _in_background(lambda: expiry_monitor.execute_exit(_kite(), order_mgr, arg),
                               f"Closing {arg} now: shorts first, each confirmed. The result follows.")
+    if action == "pyr":
+        from scanner import pyramid
+        if arg.endswith(":skip"):
+            return pyramid.on_button(_kite(), order_mgr, _ctx.get("risk"), arg)
+        return _in_background(lambda: pyramid.on_button(_kite(), order_mgr, _ctx.get("risk"), arg),
+                              "Pyramid step: checking, moving stops, then adding. The result follows.")
     if action == "flatten":
         from scanner import portfolio_watch
         return _in_background(lambda: portfolio_watch.flatten_now(_kite(), order_mgr),
@@ -273,10 +279,28 @@ def _on_callback(action: str, arg: str) -> str:
     return "Unknown action."
 
 
+def _kestrel_symbols() -> set:
+    """Contracts in Kestrel's own open trades (the pyramid plans are for your manual positions only)."""
+    out = set()
+    try:
+        for t in (_ctx.get("journal").get_open_trades() if _ctx.get("journal") else []):
+            legs = t.get("legs") or []
+            if isinstance(legs, str):
+                legs = json.loads(legs)
+            out |= {l.get("tradingsymbol") for l in legs if l.get("tradingsymbol")}
+    except Exception as e:
+        logger.warning(f"Kestrel's open trades not read: {e}")
+    return out
+
+
 def _on_command(text: str) -> str | None:
+    if text.startswith("/size"):
+        from scanner import size_command
+        return size_command.run(_kite(), text)
     if text in ("/start", "/help"):
         return ("Commands: /health (is Kestrel connected to Kite), /status (today's P&L and limit), /positions, "
                 "/picks (price ideas now and send picks), /trail (trailing stops), /forward (forward test of the picks), /review (this week's review), "
+                "/size (lots and pyramid plan from your account and stop, e.g. /size NIFTY 26000 CE buy 120 stop 90), "
                 "/stop (lock new entries for today), /test (sample proposal, no order), /help. Unlock on the dashboard.")
     if text == "/health":
         from scanner import connection_watch as cw
@@ -485,6 +509,18 @@ def _watch(bot: _Bot) -> None:
         except Exception as e:
             logger.warning(f"Forward log: {e}")
         try:
+            from scanner import position_guard
+            now = now_ist()
+            if now.weekday() < 5 and 9 * 60 + 15 <= now.hour * 60 + now.minute <= 23 * 60 + 55:   # NSE and MCX hours
+                position_guard.tick(_kite(), bot.send, now)
+                from core import account_pnl
+                from scanner import pyramid
+                from scanner.trade_quality import load_plan
+                pct = float((load_plan().get("risk") or {}).get("max_position_risk_pct") or 0)
+                pyramid.tick(_kite(), bot.send, _kestrel_symbols(), account_pnl.account_value(), pct)
+        except Exception as e:
+            logger.warning(f"Position guard: {e}")
+        try:
             from scanner import portfolio_watch
             rk = _ctx["risk"]
             limit = rk._risk["max_daily_loss_inr"] if rk is not None else 0
@@ -651,6 +687,13 @@ def _day_summaries(bot, now: datetime) -> None:
     net = _net_rows()
     if net is None:
         return
+    try:                                 # whole-account P&L for the day (re-recorded after MCX closes)
+        from core import account_pnl
+        from scanner.trade_quality import is_trading_day
+        if is_trading_day(now.date()):
+            account_pnl.record(_kite(), day)
+    except Exception as e:
+        logger.warning(f"Account P&L not recorded: {e}")
     for key, title in due:
         _sent_today.add(f"{day}-sum-{key}")
         rows = [p for p in net if (p.get("exchange") == "MCX") == (key == "mcx")]

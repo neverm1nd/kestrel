@@ -219,8 +219,17 @@ def size_position(max_loss_unit: float | None, lot: int | None, plan: dict, vix:
     risk = plan.get("risk", {})
     capital = float(plan.get("account", {}).get("capital_allocated", 0))
     regime, mult = regime_multiplier(plan, vix)
-    budget = min(float(risk.get("max_risk_per_trade_inr", 0)),
-                 capital * float(risk.get("max_risk_per_trade_pct", 0)) / 100) * mult * factor
+    base = min(float(risk.get("max_risk_per_trade_inr", 0)), capital * float(risk.get("max_risk_per_trade_pct", 0)) / 100)
+    pos_pct = float(risk.get("max_position_risk_pct") or 0)
+    if pos_pct:
+        try:
+            from core import account_pnl
+            value = account_pnl.account_value()
+        except Exception:
+            value = None
+        if value:
+            base = value * pos_pct / 100          # sized from the whole account (0.5% = about ₹29k today)
+    budget = base * mult * factor
     out = {"budget_inr": round(budget), "regime": regime, "multiplier": mult, "factor": factor, "lots": 0,
            "risk_inr": 0}
     if not max_loss_unit or not lot:

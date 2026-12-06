@@ -51,14 +51,39 @@ class RiskManager:
         self._risk = self._config["risk"]
         self._capital = self._config["account"]["capital_allocated"]
         self.live_pnl_provider = None  # set by the app: returns Kite's day P&L, or None
+        self._pct = {k: float(v) for k, v in (self._risk.get("loss_limits_pct") or {}).items()}
+        self.limit_basis: dict[str, float] = {}
         if OVERRIDE_FILE.exists():
             try:
                 ov = json.loads(OVERRIDE_FILE.read_text(encoding="utf-8"))
-                if "max_daily_loss_inr" in ov:
+                if "max_daily_loss_pct" in ov and self._pct:
+                    self._pct["daily"] = float(ov["max_daily_loss_pct"])
+                elif "max_daily_loss_inr" in ov and not self._pct:
                     self._risk["max_daily_loss_inr"] = float(ov["max_daily_loss_inr"])
             except Exception as e:
                 logger.warning(f"Ignoring unreadable risk override: {e}")
         self._init_db()
+        self.refresh_limits()
+
+    def _period_starts(self) -> dict[str, str]:
+        now = datetime.now()
+        return {"daily": now.strftime("%Y-%m-%d"),
+                "weekly": (now - timedelta(days=now.weekday())).strftime("%Y-%m-%d"),
+                "monthly": now.replace(day=1).strftime("%Y-%m-%d")}
+
+    def refresh_limits(self) -> dict:
+        """Loss limits as a % of the account value when each period began (risk.loss_limits_pct), so they
+        move with the account. Without a recorded account value, the rupee limits in the plan stay."""
+        if not getattr(self, "_pct", None):
+            return {}
+        from core import account_pnl
+        starts = self._period_starts()
+        for period, pct in self._pct.items():
+            base = account_pnl.base_value(starts.get(period, ""), getattr(self, "value_path", None))
+            if base:
+                self._risk[f"max_{period}_loss_inr"] = round(pct / 100 * base)
+                self.limit_basis[period] = base
+        return self.limit_basis
 
     def _init_db(self) -> None:
         """Ensure journal DB and tables exist."""
@@ -123,19 +148,24 @@ class RiskManager:
                 break
         return n
 
+    def _dd_levels(self) -> tuple[float, float, float]:
+        """Drawdown levels (% below the account's best): pause, half risk, stop (risk.drawdown_levels_pct)."""
+        lv = self._risk.get("drawdown_levels_pct") or {}
+        return float(lv.get("pause", 10)), float(lv.get("half", 15)), float(lv.get("stop", 20))
+
     def _pause_days(self) -> int:
         return int(self._risk.get("drawdown_pause_days", 3))
 
     def _drawdown_pause(self, dd: float) -> str | None:
-        """10%+ drawdown: no new trades for the next few trading days, once per drawdown (it resets when the
-        drawdown recovers below 10%). Returns the date the pause ends, or None."""
+        """Drawdown at the pause level: no new trades for the next few trading days, once per drawdown (it
+        resets when the drawdown recovers below that level). Returns the date the pause ends, or None."""
         if not self._risk.get("drawdown_pause_10pct", True):
             return None
         try:
             st = json.loads(PAUSE_FILE.read_text(encoding="utf-8"))
         except Exception:
             st = {}
-        if dd < 10:
+        if dd < self._dd_levels()[0]:
             if st:
                 PAUSE_FILE.unlink(missing_ok=True)
             return None
@@ -161,6 +191,7 @@ class RiskManager:
 
     def discipline(self, weekly: float | None = None, monthly: float | None = None, dd: float | None = None) -> dict:
         """Discipline rules beyond the loss limits: blocks (reason per rule) and a size factor (1, 0.5)."""
+        self.refresh_limits()
         blocks: dict[str, str] = {}
         streak = self._loss_streak_today()
         cool = int(self._risk.get("cooldown_after_losses", 2))
@@ -176,9 +207,11 @@ class RiskManager:
             from core.events import describe
             blocks["event"] = f"{describe(events)} today: such days swing 2-6x normal. Standing aside."
         factor, why = 1.0, []
-        if dd > 10 and self._risk.get("drawdown_half_size_15pct", True):
-            # smooth: full risk at 10% drawdown, half at 15%, a quarter near the 20% stop
-            factor, why = max(0.25, min(1.0, (20 - dd) / 10)), why + [f"{dd:.1f}% drawdown"]
+        pause_at, half_at, stop_at = self._dd_levels()
+        if dd > pause_at and self._risk.get("drawdown_half_size_15pct", True):
+            # smooth: full risk at the pause level, half at the half level, never below a quarter
+            factor = max(0.25, min(1.0, 1 - 0.5 * (dd - pause_at) / max(half_at - pause_at, 0.01)))
+            why = why + [f"{dd:.1f}% drawdown"]
         weekly = self._get_weekly_pnl() if weekly is None else weekly
         monthly = self._get_monthly_pnl() if monthly is None else monthly
         frac = float(self._risk.get("half_size_at_limit_share", 0.5))
@@ -217,7 +250,13 @@ class RiskManager:
         old = self._risk["max_daily_loss_inr"]
         self._risk["max_daily_loss_inr"] = value
         OVERRIDE_FILE.parent.mkdir(parents=True, exist_ok=True)
-        OVERRIDE_FILE.write_text(json.dumps({"max_daily_loss_inr": value, "set_at": datetime.now().isoformat(timespec="seconds")}), encoding="utf-8")
+        rec = {"max_daily_loss_inr": value, "set_at": datetime.now().isoformat(timespec="seconds")}
+        base = self.refresh_limits().get("daily") if getattr(self, "_pct", None) else None
+        if base:                          # store it as a % of the account so it keeps moving with it
+            self._pct["daily"] = value / base * 100
+            rec["max_daily_loss_pct"] = round(self._pct["daily"], 4)
+            self._risk["max_daily_loss_inr"] = value
+        OVERRIDE_FILE.write_text(json.dumps(rec), encoding="utf-8")
         self._log_event("limit_changed", old=old, new=value)
         daily = self._get_daily_pnl()
         if self._lock_active() and daily > -value:
@@ -230,6 +269,7 @@ class RiskManager:
         Master check: should you be trading right now?
         Returns {"allowed": bool, "reason": str, "checks": [...]}
         """
+        self.refresh_limits()
         checks = []
         blocked = False
         reason = ""
@@ -306,24 +346,25 @@ class RiskManager:
 
         # 6. Drawdown circuit breakers
         dd = self._get_drawdown_pct()
-        if dd >= 20:
+        pause_at, half_at, stop_at = self._dd_levels()
+        if dd >= stop_at:
             blocked = True
-            reason = reason or f"20% drawdown circuit breaker: {dd:.1f}% drawdown"
-        elif dd >= 15:
+            reason = reason or f"{stop_at:g}% drawdown circuit breaker: {dd:.1f}% drawdown"
+        elif dd >= half_at:
             checks.append({
-                "rule": "15% drawdown — half size",
+                "rule": f"{half_at:g}% drawdown — half size",
                 "passed": True,
                 "value": f"{dd:.1f}%",
-                "limit": "15%",
+                "limit": f"{half_at:g}%",
                 "warning": "Position sizes should be halved",
             })
-        elif dd >= 10:
+        elif dd >= pause_at:
             checks.append({
-                "rule": "10% drawdown — 3-day pause",
+                "rule": f"{pause_at:g}% drawdown — pause",
                 "passed": True,
                 "value": f"{dd:.1f}%",
-                "limit": "10%",
-                "warning": "Consider a 3-day trading pause",
+                "limit": f"{pause_at:g}%",
+                "warning": f"{self._pause_days()}-day trading pause",
             })
 
         # 7. Discipline: cooldown after losses, drawdown pause, event days
@@ -331,7 +372,7 @@ class RiskManager:
         for rule, why in disc["blocks"].items():
             blocked = True
             reason = reason or why
-            checks.append({"rule": {"cooldown": "Cooldown after losses", "drawdown_pause": "10% drawdown pause",
+            checks.append({"rule": {"cooldown": "Cooldown after losses", "drawdown_pause": "Drawdown pause",
                                     "event": "Event day: stand aside"}[rule], "passed": False, "value": why,
                            "limit": ""})
         if disc["size_factor"] < 1:
@@ -432,10 +473,11 @@ class RiskManager:
         # Drawdown-based size adjustment
         dd = self._get_drawdown_pct()
         size_warning = ""
-        if dd >= 15:
-            size_warning = "15%+ drawdown — position size should be halved"
-        elif dd >= 10:
-            size_warning = "10%+ drawdown — consider reducing size"
+        pause_at, half_at, _ = self._dd_levels()
+        if dd >= half_at:
+            size_warning = f"{half_at:g}%+ drawdown — position size should be halved"
+        elif dd >= pause_at:
+            size_warning = f"{pause_at:g}%+ drawdown — consider reducing size"
 
         return {
             "valid": len(issues) == 0,
@@ -572,9 +614,10 @@ class RiskManager:
         # Drawdown-based adjustment
         dd = self._get_drawdown_pct()
         dd_mult = 1.0
-        if dd >= 15:
+        pause_at, half_at, _ = self._dd_levels()
+        if dd >= half_at:
             dd_mult = 0.5
-        elif dd >= 10:
+        elif dd >= pause_at:
             dd_mult = 0.75
 
         adjusted_max_risk = max_risk * regime_mult * dd_mult
@@ -624,16 +667,30 @@ class RiskManager:
         conn.close()
         return row[0] if row else 0
 
-    def _closed_pnl_between(self, start: str, end: str) -> float:
-        """Journal P&L of trades closed on days in [start, end)."""
+    ledger_path = None          # core.account_pnl ledger (tests point this elsewhere)
+    value_path = None           # latest account value file
+
+    def _journal_by_day(self, start: str = "", end: str = "9999") -> dict[str, float]:
         conn = db_connect(DB_PATH)
-        row = conn.execute(
-            "SELECT COALESCE(SUM(pnl_net), 0) FROM trades WHERE status IN ('exited', 'expired') "
-            "AND substr(exit_ts, 1, 10) >= ? AND substr(exit_ts, 1, 10) < ?",
+        rows = conn.execute(
+            "SELECT substr(exit_ts, 1, 10), COALESCE(SUM(pnl_net), 0) FROM trades WHERE status IN ('exited', 'expired') "
+            "AND substr(exit_ts, 1, 10) >= ? AND substr(exit_ts, 1, 10) < ? GROUP BY 1",
             (start, end),
-        ).fetchone()
+        ).fetchall()
         conn.close()
-        return float(row[0] or 0) if row else 0.0
+        return {d: float(v or 0) for d, v in rows if d}
+
+    def daily_pnl_series(self, start: str = "", end: str = "9999") -> dict[str, float]:
+        """Closed days' P&L: the whole-account ledger (core.account_pnl) where it has the day, else
+        Kestrel's journal (its own trades only)."""
+        from core import account_pnl
+        out = self._journal_by_day(start, end)
+        out.update(account_pnl.between(start or "0000", end, self.ledger_path))
+        return dict(sorted(out.items()))
+
+    def _closed_pnl_between(self, start: str, end: str) -> float:
+        """P&L of days in [start, end): whole account where recorded, else Kestrel's journal."""
+        return sum(self.daily_pnl_series(start, end).values())
 
     def _get_weekly_pnl(self) -> float:
         """Trades closed earlier this week (by exit date) plus today's P&L (Kite's, when connected)."""
@@ -672,12 +729,13 @@ class RiskManager:
     def _get_drawdown_pct(self) -> float:
         """Current drawdown: how far closed-trade equity is below its best level so far (not the worst
         drawdown ever, which would block trading for good after one bad patch)."""
-        conn = db_connect(DB_PATH)
-        rows = conn.execute(
-            "SELECT pnl_net FROM trades WHERE status IN ('exited', 'expired') ORDER BY exit_ts"
-        ).fetchall()
-        conn.close()
-
+        from core import account_pnl
+        if account_pnl.load(self.ledger_path):
+            # whole-account basis: measured against the account's value (Kite funds), not capital_allocated
+            pct = account_pnl.drawdown_pct(self.daily_pnl_series(), account_pnl.account_value(self.value_path))
+            if pct is not None:
+                return pct
+        rows = [(v,) for v in self.daily_pnl_series().values()]
         if not rows:
             return 0
 
@@ -690,6 +748,7 @@ class RiskManager:
 
     def get_risk_state(self) -> dict:
         """Full risk state summary."""
+        self.refresh_limits()
         return {
             "daily_pnl": self._get_daily_pnl(),
             "daily_trades": self._get_daily_trade_count(),

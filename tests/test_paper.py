@@ -247,6 +247,17 @@ class BigGap(unittest.TestCase):
         self.assertIn("[wide day] [event: rbi]", text)
         self.assertIn("By day type: wide 1", text)
 
+    def test_rotation_stored_and_split(self):
+        d = date(2026, 12, 7)
+        bear = idea(id="b", direction="bearish")
+        fl.record(d, {"ideas": [idea(), bear]}, "rules", {"nifty-bull_call-break_up-w6": "p1", "b": "p2"}, {},
+                  db=self.db, rotation="ON:into India")
+        fl.mark(FakeKite({"NIFTY26D1525800CE": 263.0, "NIFTY26D1526100CE": 128.0}, 25750.0), d, db=self.db)
+        text = fl.day_report(d, db=self.db)
+        self.assertIn("[against the flow]", text)
+        self.assertIn("By rotation: against the flow 1", text)
+        self.assertIn("with the flow 1", text)
+
     def test_us_move_uses_the_previous_session(self):
         import pandas as pd
         g = pd.DataFrame({"close": [100.0, 102.0, 99.96]},

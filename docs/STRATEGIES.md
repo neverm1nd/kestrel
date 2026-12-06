@@ -42,6 +42,7 @@ Report: `data/backtest/options_20261206/report.md`. Rerun: `python -m research.o
 | ENGINE30 | older 30-minute NIFTY/BANKNIFTY proposal engine; switched off (`engine_proposals: false`) |
 | OI WATCH | open-interest spike scanner; information only |
 | DAY TYPE | before each pick: expected swing (QUIET / NORMAL / WIDE vs what VIX implies) and events (RBI, Budget, election, US Fed, US CPI from `config/events.yaml`). Information and paper-log tag only; it changes no trade yet. Research: `python -m research.day_type` |
+| ROTATION | money moving between US tech and India: ON when NIFTY's correlation with the Nasdaq (60 days) is under 0.15 and NIFTY is 5%+ ahead or behind over 60 days; UNWIND RISK when the correlation returns, the Nasdaq catches up or FIIs sell. In the 9:00 message (alert on change), pick notes ("bets against the flow") and the paper log split. Not a buy/sell signal: it did not predict NIFTY's direction (`python -m research.rotation`) |
 | BIG GAP | a pick on a day its index opened 1%+ from yesterday's close is flagged and reported separately. Research: `python -m research.global_cues` |
 
 ## Safety (applies to everything)

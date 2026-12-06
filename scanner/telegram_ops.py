@@ -577,6 +577,13 @@ def _premarket_lines() -> str:
         lines.append(day_type.text(day_type.live("NIFTY", today_ist()), "NIFTY") + " (before the open)")
     except Exception as e:
         logger.warning(f"Day type not computed: {e}")
+    try:
+        from core import rotation
+        from scanner.options_chain import today_ist
+        s = rotation.live(today_ist())
+        lines.append(rotation.text(s, rotation.remember(s)))
+    except Exception as e:
+        logger.warning(f"Rotation not computed: {e}")
     net = _net_rows()
     if net:
         from scanner import sessions

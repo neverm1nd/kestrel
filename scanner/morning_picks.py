@@ -527,8 +527,16 @@ def run(kite, order_mgr, send, today: date | None = None, force: bool = False, s
     days = {s: day_type.for_symbol(s, today, gaps.get(s))
             for s in {i["symbol"] for i in priced["ideas"] if i.get("symbol") and i.get("selected")}}
 
-    def _notes(sym):
-        return "; ".join(x for x in (forward_log.gap_note(sym, gaps.get(sym)), day_type.note(days.get(sym))) if x)
+    from core import rotation
+    try:
+        rot = rotation.live(today)
+    except Exception as e:
+        logger.warning(f"Rotation not computed: {e}")
+        rot = None
+
+    def _notes(sym, direction=None):
+        return "; ".join(x for x in (forward_log.gap_note(sym, gaps.get(sym)), day_type.note(days.get(sym)),
+                                     rotation.note(rot, direction)) if x)
     sent_ids: dict[str, str] = {}
     post_skip: dict[str, str] = {}
     paper = picks_mode() == "paper"
@@ -583,7 +591,7 @@ def run(kite, order_mgr, send, today: date | None = None, force: bool = False, s
                          | {"legs": [{k: l.get(k) for k in ("side", "type", "strike", "tradingsymbol", "exchange")}
                                      for l in idea["legs"]]}}
             _save_paper(book)
-            send(message(idea, cross, prof, lots, pid, _notes(idea["symbol"]), paper=True),
+            send(message(idea, cross, prof, lots, pid, _notes(idea["symbol"], idea.get("direction")), paper=True),
                  [[{"text": f"Place for real ({lots} lot, MIS)", "callback_data": f"real:{pid}"}]])
             result["sent"].append(pid)
             sent_ids[idea.get("id")] = pid
@@ -596,7 +604,7 @@ def run(kite, order_mgr, send, today: date | None = None, force: bool = False, s
             _post(idea, prop.error or prop.status.value)
             continue
         warn = prop.error.replace("Checklist warnings: ", "checklist: ") if prop.error else ""
-        note = _notes(idea["symbol"])
+        note = _notes(idea["symbol"], idea.get("direction"))
         warn = "; ".join(x for x in (warn, note) if x)
         buttons = [[{"text": f"Approve {lots} lot{'s' if lots > 1 else ''} (limit)",
                      "callback_data": f"approve:{prop.proposal_id}:limit"},
@@ -607,7 +615,7 @@ def run(kite, order_mgr, send, today: date | None = None, force: bool = False, s
         _last_run["sent"] = result["sent"]
     try:
         forward_log.record(today, priced, origin, sent_ids, post_skip, slot=slot, gaps=gaps,
-                           us=forward_log.us_move(today), days=days)
+                           us=forward_log.us_move(today), days=days, rotation=rotation.tag(rot))
     except Exception as e:
         logger.warning(f"Forward log not written: {e}")
     if not result["sent"] and (first_run or force):

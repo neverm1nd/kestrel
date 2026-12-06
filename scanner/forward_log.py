@@ -58,7 +58,7 @@ def _db(path: Path | None = None) -> sqlite3.Connection:
     cols = {r[1] for r in con.execute("PRAGMA table_info(ideas)")}
     for c, kind in (("pnl_eod", "REAL"), ("cost_eod", "REAL"), ("play", "TEXT"), ("slot", "TEXT"),
                     ("gap_pct", "REAL"), ("us_ret", "REAL"), ("day_band", "TEXT"), ("swing_mult", "REAL"),
-                    ("events", "TEXT")):
+                    ("events", "TEXT"), ("rotation", "TEXT")):
         if c not in cols:
             con.execute(f"ALTER TABLE ideas ADD COLUMN {c} {kind}")
     return con
@@ -74,6 +74,11 @@ def _intrinsic(leg, s: float) -> float:
 
 
 # ── Recording ─────────────────────────────────────────────────────
+
+def _flow(r) -> str:
+    from core.rotation import flow_side
+    return flow_side(r.get("rotation"), r.get("direction"))
+
 
 def big_gap(gap) -> bool:
     return gap is not None and abs(gap) >= BIG_GAP_PCT
@@ -117,7 +122,7 @@ def gap_note(symbol: str, gap) -> str:
 
 def record(day: date, priced: dict, origin: str | None, sent: dict[str, str], post_skip: dict[str, str],
            db: Path | None = None, slot: str = "09:30", gaps: dict | None = None, us: float | None = None,
-           days: dict | None = None) -> int:
+           days: dict | None = None, rotation: str | None = None) -> int:
     """Store every priced idea of one pick run (slot = its time). sent: idea id -> paper or proposal id;
     post_skip: idea id -> why a selected idea was not sent; gaps: symbol -> opening gap %; us: last S&P move %.
     Returns the number of ideas stored."""
@@ -144,8 +149,8 @@ def record(day: date, priced: dict, origin: str | None, sent: dict[str, str], po
                 "INSERT OR REPLACE INTO ideas (uid, day, idea_id, symbol, setup, strategy, direction, expiry, legs,"
                 " spot, spot_key, lot, net, max_profit, max_loss, pop, ev, ev_net, score, pop_market, edge, iv_rv,"
                 " entry_half_spread, selected, sent, pid, skip_reason, first_seen, invalid_below, invalid_above,"
-                " status, marks, play, slot, gap_pct, us_ret, day_band, swing_mult, events)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " status, marks, play, slot, gap_pct, us_ret, day_band, swing_mult, events, rotation)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (uid, day.isoformat(), i.get("id"), i["symbol"], i.get("setup"),
                  i.get("strategy"), i.get("direction"), i.get("expiry"), json.dumps(legs), i.get("spot"),
                  _spot_key(i["symbol"]), i.get("lot"), i.get("net"), i.get("max_profit"), i.get("max_loss"),
@@ -156,7 +161,7 @@ def record(day: date, priced: dict, origin: str | None, sent: dict[str, str], po
                  i.get("invalid_below"), i.get("invalid_above"), "open", "[]", i.get("play") or play_name(i), slot,
                  gaps.get(i["symbol"]), us, (days.get(i["symbol"]) or {}).get("band"),
                  (days.get(i["symbol"]) or {}).get("swing_mult"),
-                 ",".join((days.get(i["symbol"]) or {}).get("events") or []) or None))
+                 ",".join((days.get(i["symbol"]) or {}).get("events") or []) or None, rotation))
             stored += 1
         con.execute("INSERT OR REPLACE INTO pick_runs VALUES (?,?,?,?,?,?,?,?)",
                     (day.isoformat(), slot, origin, len(ideas), sum(1 for i in ideas if i.get("selected")),
@@ -407,6 +412,15 @@ def report_text(db: Path | None = None) -> str:
             r = dict(r)
             lot = r["lot"] or 1
             bands.setdefault(r["day_band"], []).append((r["pnl_hold"] * lot - r["cost_hold"]) / (r["max_loss"] * lot))
+    with _lock, _db(db) as con:
+        flows: dict[str, list] = {}
+        for r in con.execute("SELECT * FROM ideas WHERE first_seen=1 AND status='settled' AND rotation IS NOT NULL"):
+            r = dict(r)
+            lot = r["lot"] or 1
+            flows.setdefault(_flow(r), []).append((r["pnl_hold"] * lot - r["cost_hold"]) / (r["max_loss"] * lot))
+    if flows:
+        lines.append("By rotation (held to expiry): " + ", ".join(
+            f"{k} {len(vs)} ({sum(vs) / len(vs):+.3f}R)" for k, vs in sorted(flows.items())))
     if bands:
         lines.append("By day type (held to expiry): " + ", ".join(
             f"{b} {len(bands[b])} ({sum(bands[b]) / len(bands[b]):+.3f}R)" for b in ("quiet", "normal", "wide") if b in bands))
@@ -457,6 +471,9 @@ def day_report(day: date, db: Path | None = None) -> str | None:
             name += f" [{r['day_band']} day]"
         if r.get("events"):
             name += f" [event: {r['events']}]"
+        side = _flow(r)
+        if side in ("against the flow", "unwind risk"):
+            name += f" [{side}]"
         if x is None:
             lines.append(f"{name}: not valued (Kite was not logged in at 15:10){real}")
         else:
@@ -486,6 +503,13 @@ def day_report(day: date, db: Path | None = None) -> str | None:
                 lines.append(f"  {label}: {len(part)} trades" + (
                     f", ₹{sum(v[0] for v in part):+,.0f}, average {sum(v[1] for v in part) / len(part):+.3f}R"
                     if part else ""))
+        flows: dict[str, list] = {}
+        for r, v in hv:
+            if r.get("rotation"):
+                flows.setdefault(_flow(r), []).append(v)
+        if flows:
+            lines.append("  By rotation: " + ", ".join(
+                f"{k} {len(vs)} ({sum(v[1] for v in vs) / len(vs):+.2f}R)" for k, vs in sorted(flows.items())))
         banded = [(r, v) for r, v in hv if r.get("day_band")]
         if banded:
             parts = [f"{b} {len(vs)} ({sum(v[1] for v in vs) / len(vs):+.2f}R)"

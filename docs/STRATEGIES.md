@@ -52,9 +52,10 @@ Report: `data/backtest/options_20261206/report.md`. Rerun: `python -m research.o
 | TRAIL LADDER | stop at -50% of max loss, moved up as profit grows; level-break exit at 15:20 |
 | LOSS GUARD | daily loss limit Rs 40,000: alerts at 50% and 80%, entries locked and all options flattened at 100% |
 | SQUARE-OFF | all NSE/BSE options closed at 15:15, MCX options 15 minutes before the MCX close; no cancel |
-| WEEK/MONTH LIMITS | no new trades for the rest of the week after -₹60,000, or the month after -₹1,00,000; half size once half of either is lost (a 1-lot trade is skipped) |
+| WEEK/MONTH LIMITS | no new trades for the rest of the week after -₹60,000, or the month after -₹1,00,000; risk per trade halved once half of either is lost |
 | COOLDOWN | 2 losing trades in a row today: no new trades until tomorrow, "Place for real" included |
-| DRAWDOWN | 10% below the equity peak: 3 trading days paused (once per drawdown); 15%: half size; 20%: stop |
+| DRAWDOWN | 10% below the equity peak: 3 trading days paused (once per drawdown); then risk per trade falls smoothly, 100% at 10% to 50% at 15% and 25% near 20%; 20%: stop |
+| SIZE = WIDTH | with 1 lot, "smaller" means a narrower spread: the rupee budget is cut and wider variants of an idea get 0 lots, so the selector takes a narrower one (paper and real alike). The VIX regime multiplier works the same way |
 | STAND ASIDE | Budget and election-result days: no new trades |
 | DIRECTION CAP | at most 2 open trades in the same direction |
 
@@ -66,4 +67,8 @@ be blocked", so the reports show whether each rule saves money.
 | Name | Does |
 |---|---|
 | WEEKLY REVIEW | last trading day of the week, 15:45 (or `/review`): real and paper results, by play, pick time, day type, gap, rotation and discipline tags; picked vs not-picked ideas; play status changes |
-| PLAY STATUS | each play is judged on the same-day results of all its selected ideas (latest 100): RETIRED at 30+ averaging -0.10R or worse (picks not sent, still measured, comes back if it recovers); PROMOTED at 50+ averaging +0.05R with the lower bound above 0. Override: `automation.play_overrides` |
+| PLAY STATUS | each play is judged on the same-day results of all its selected ideas. RETIRED: latest 100 average + 1.5 standard errors < 0 (from 20 ideas; picks not sent, still measured, comes back if it recovers). WATCH: average + 0.5 SE < 0. PROMOTED (evidence for real money at minimum size): at 50/100/200/400 ideas, t ≥ hurdle after 1.5x the spread and bootstrap 95% lower bound > 0. SCALE: from 100 ideas, t ≥ max(3, stricter hurdle) after 2x the spread. Override: `automation.play_overrides` |
+| HURDLE | max(2, one-sided z for 5% / (plays tested x 4 checkpoints)): about a 5% chance that any zero-edge play is ever promoted. With 10 plays: t ≥ 3.02; 20 plays: 3.23. Simulated (sd 0.8R, 10 plays): about a 5% chance any of 10 zero-edge plays is promoted; a +0.20R play is found by 200 ideas ~70% of the time, a +0.15R play ~40% by 200 and ~75% by 400 |
+| RETIRE CALIBRATION | simulated over 200 ideas (sd 1R): a true +0.10R play is wrongly retired ~9%; zero edge ~31%; -0.10R ~70%; -0.20R ~96% (median 31 ideas) |
+| TRIAL REGISTRY | data/trials.json: every play, backtest variant, research signal and filter tested (scripts/seed_trials.py each evening). Plays count toward the hurdle; the rest is the honest record of how much was tried |
+| SLIPPAGE | each real entry is compared with the book quoted just before placing (forward_log fills table). After 5 real spreads, the ratio paid/modelled (if above 1) multiplies the spread charged when judging paper plays |

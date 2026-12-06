@@ -83,6 +83,7 @@ def main() -> int:
         **({"Minute candles": run("Minute candles", ["scripts/fetch_minute.py"])} if kite_logged_in() else {}),
         "Chart data pack": run("Chart data pack", ["scripts/chart_trader_report.py"]),
         "Probability model": run("Probability model", ["scripts/run_prob_model.py"]),
+        "Trial registry": run("Trial registry", ["scripts/seed_trials.py"]),
     }
     failed = [k for k, ok in results.items() if not ok]
     if not kite_logged_in():

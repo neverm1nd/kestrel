@@ -152,7 +152,23 @@ def build(day: date, risk=None, db: Path | None = None, journal_db: Path | None 
         ch = plays.changes(table)
         if ch:
             lines.append("Changed this week: " + "; ".join(ch))
-    lines.append(f"Rules: retire at {plays.RETIRE_MIN}+ ideas averaging {plays.RETIRE_BELOW:+.2f}R or worse; "
-                 f"promote at {plays.PROMOTE_MIN}+ averaging {plays.PROMOTE_AT:+.2f}R with its lower bound above 0. "
-                 "Totals since the start: /forward.")
+    slip = fl.slippage_summary(db)
+    if slip["n"]:
+        lines.append(f"Real entry slippage: {slip['n']} spread(s), paid {slip['actual']:.2f}/unit vs mid against "
+                     f"{slip['model']:.2f} modelled ({slip['extra_r']:+.3f}R per trade)"
+                     + (f"; paper results now judged at {slip['ratio']:.2f}x the modelled spread"
+                        if slip["ratio"] and slip["ratio"] > 1 else
+                        f"; applied to paper results from {fl.SLIP_MIN} spreads" if not slip["ratio"] else ""))
+    try:
+        from core import trials
+        tested = trials.summary()
+    except Exception:
+        tested = {}
+    t_start, t_scale = plays.hurdles(max(tested.get("plays", 0), len(table)))
+    lines.append(f"Rules: retire when the latest {plays.RECENT} ideas average below 0 by {plays.RETIRE_K} standard "
+                 f"errors (from {plays.RETIRE_MIN}); promote at {', '.join(map(str, plays.CHECKPOINTS))} ideas with "
+                 f"t ≥ {t_start:.2f} after {plays.START_COST}x the spread (scale: t ≥ {t_scale:.2f} after "
+                 f"{plays.SCALE_COST}x). Variants tested so far: "
+                 + (", ".join(f"{k} {v}" for k, v in sorted(tested.items())) or "none registered")
+                 + ". Totals since the start: /forward.")
     return "\n".join(lines)

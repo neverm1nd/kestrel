@@ -211,14 +211,18 @@ def regime_multiplier(plan: dict, vix: float | None) -> tuple[str, float]:
     return "unknown", 1.0
 
 
-def size_position(max_loss_unit: float | None, lot: int | None, plan: dict, vix: float | None = None) -> dict:
-    """Lots so that max loss stays inside the plan's per-trade risk, scaled by the VIX regime."""
+def size_position(max_loss_unit: float | None, lot: int | None, plan: dict, vix: float | None = None,
+                  factor: float = 1.0) -> dict:
+    """Lots so that max loss stays inside the plan's per-trade risk, scaled by the VIX regime and by `factor`
+    (discipline: 0.5 = half the rupee risk). With one lot, a smaller budget means a NARROWER spread, not
+    fewer lots: wider variants of the same idea get 0 lots and the selector takes the narrow one."""
     risk = plan.get("risk", {})
     capital = float(plan.get("account", {}).get("capital_allocated", 0))
     regime, mult = regime_multiplier(plan, vix)
     budget = min(float(risk.get("max_risk_per_trade_inr", 0)),
-                 capital * float(risk.get("max_risk_per_trade_pct", 0)) / 100) * mult
-    out = {"budget_inr": round(budget), "regime": regime, "multiplier": mult, "lots": 0, "risk_inr": 0}
+                 capital * float(risk.get("max_risk_per_trade_pct", 0)) / 100) * mult * factor
+    out = {"budget_inr": round(budget), "regime": regime, "multiplier": mult, "factor": factor, "lots": 0,
+           "risk_inr": 0}
     if not max_loss_unit or not lot:
         out["reason"] = "unlimited loss" if max_loss_unit is None else "no lot size"
         return out
@@ -334,7 +338,7 @@ def setup_edge(setup: str | None, direction: int, backtest: dict | None, trading
 # ── Putting it together ──────────────────────────────────────────
 
 def evaluate_idea(idea: dict, legs: list[dict], spot: float, lot: int | None, days: float,
-                  vol: dict, edge: dict, plan: dict, vix: float | None) -> dict:
+                  vol: dict, edge: dict, plan: dict, vix: float | None, budget_factor: float = 1.0) -> dict:
     """Numbers for one idea. `legs` carry price (mid or LTP), spread info and source."""
     prof = profile(legs)
     ivs = [leg["iv"] for leg in legs if leg.get("iv")]
@@ -365,7 +369,7 @@ def evaluate_idea(idea: dict, legs: list[dict], spot: float, lot: int | None, da
             "pop_market": market["pop"] if market else None, "ev_market": market["ev"] if market else None,
             "pop": model["pop"] if model else None, "ev": model["ev"] if model else None,
             "slippage": round(slippage, 2), "liquidity": liquidity, "ev_net": ev_net, "score": score,
-            "vol": vol, "edge": edge, "size": size_position(prof["max_loss"], lot, plan, vix)}
+            "vol": vol, "edge": edge, "size": size_position(prof["max_loss"], lot, plan, vix, budget_factor)}
 
 
 def load_plan() -> dict:
@@ -394,7 +398,7 @@ def trading_days_between(start: date, end: date) -> float:
     return max(np.busday_count(start, end), 0) + 0.5      # + the expiry session itself, roughly
 
 
-def evaluate_ideas(kite, ideas: list[dict], today: date | None = None) -> dict:
+def evaluate_ideas(kite, ideas: list[dict], today: date | None = None, budget_factor: float = 1.0) -> dict:
     """Quote every leg, evaluate each idea, then choose the portfolio. Reads Kite only."""
     from scanner import options_chain as oc
     today = today or oc.today_ist()
@@ -463,7 +467,8 @@ def evaluate_ideas(kite, ideas: list[dict], today: date | None = None) -> dict:
         vol = vol_context(leg_iv, c.to_numpy() if c is not None else None, iv_hist.get(sym), vix_closes)
         tdays = trading_days_between(today, exp)
         edge = setup_edge(idea.get("setup"), DIRECTION.get(idea.get("direction"), 0), backtest, tdays)
-        out.append(evaluate_idea(idea, legs, spot, rows[0].get("lot_size"), t_years * 365, vol, edge, plan, vix))
+        out.append(evaluate_idea(idea, legs, spot, rows[0].get("lot_size"), t_years * 365, vol, edge, plan, vix,
+                                 budget_factor))
 
     risk = plan.get("risk", {})
     select_portfolio([o for o in out], lambda a, b: returns_corr(closes(a), closes(b)),
@@ -475,7 +480,7 @@ def evaluate_ideas(kite, ideas: list[dict], today: date | None = None) -> dict:
     regime, mult = regime_multiplier(plan, vix)
     return {"asof": oc.now_ist().isoformat(timespec="seconds"), "quotes": "live book" if market_open else
             "last traded prices (order book empty: market closed)", "vix": vix, "regime": regime,
-            "size_multiplier": mult, "plan": {k: risk.get(k) for k in (
+            "size_multiplier": mult, "budget_factor": budget_factor, "plan": {k: risk.get(k) for k in (
                 "max_risk_per_trade_pct", "max_risk_per_trade_inr", "max_open_positions",
                 "max_same_direction_positions", "max_lots_per_position")},
             "capital": plan.get("account", {}).get("capital_allocated"),

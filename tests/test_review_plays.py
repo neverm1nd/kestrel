@@ -13,20 +13,77 @@ from scanner import weekly_review as wr
 from tests.test_research import FakeKite, idea
 
 
+def ev(rs, spread=0.0):
+    return [(r, spread) for r in rs]
+
+
 class Judge(unittest.TestCase):
-    def test_thresholds(self):
-        self.assertEqual(plays.judge([-0.2] * 29)["status"], "testing")          # too few to retire
-        self.assertEqual(plays.judge([-0.2] * 30)["status"], "retired")
-        self.assertEqual(plays.judge([0.1, 0.12] * 24)["status"], "testing")     # 48: too few to promote
-        p = plays.judge([0.1, 0.12] * 25)
+    def test_retire_and_watch(self):
+        self.assertEqual(plays.judge(ev([-0.2] * 19), 5)["status"], "testing")        # too few to retire
+        self.assertEqual(plays.judge(ev([-0.2] * 20), 5)["status"], "retired")
+        self.assertEqual(plays.judge(ev([0.9, -1.1] * 50), 5)["status"], "watch")      # -0.1R, not yet sure
+        self.assertEqual(plays.judge(ev([1.0, -0.8] * 30), 5)["status"], "testing")    # +0.1R, noisy
+
+    def test_promote_at_checkpoints_after_cost_stress(self):
+        self.assertEqual(plays.judge(ev([0.5, -0.1] * 24 + [0.5]), 5)["status"], "testing")   # 49: no checkpoint
+        p = plays.judge(ev([0.5, -0.1] * 25, 0.1), 5)
         self.assertEqual(p["status"], "promoted")
-        self.assertGreater(p["lower_r"], 0)
-        self.assertEqual(plays.judge([1.0, -0.8] * 30)["status"], "testing")      # +0.1 but too noisy
-        self.assertEqual(plays.judge([-0.5] * 200 + [0.2] * 100)["status"], "promoted")   # latest 100 only
+        self.assertEqual(p["next_check"], 100)
+        self.assertEqual(plays.judge(ev([0.5, -0.1] * 25, 0.4), 5)["status"], "testing")     # gone at 1.5x spread
+        self.assertEqual(plays.judge(ev([0.5, -0.1] * 25, 0.1), 5, slip_ratio=3.0)["status"], "testing")
+        self.assertEqual(plays.judge(ev([0.6, -0.1] * 50, 0.1), 5)["status"], "scale")
+        self.assertEqual(plays.judge(ev([-0.5] * 200 + [0.2] * 100), 5)["status"], "testing")  # whole record < 0
+
+    def test_hurdle_rises_with_plays_tested(self):
+        self.assertAlmostEqual(plays.hurdles(1)[0], plays.hurdles(5)[0])                 # floor of 5 plays
+        self.assertAlmostEqual(plays.hurdles(10)[0], 3.02, places=2)
+        self.assertAlmostEqual(plays.hurdles(20)[0], 3.23, places=2)
+        self.assertGreaterEqual(plays.hurdles(1)[1], 3.0)
+        x = ev([0.5, -0.1] * 25, 0.1)                                                    # t about 3.5
+        self.assertEqual(plays.judge(x, 5)["status"], "promoted")
+        self.assertEqual(plays.judge(x, 10 ** 6)["status"], "testing")
 
     def test_label(self):
         self.assertEqual(plays.label({"status": "testing", "n": 0}), "TESTING (no results yet)")
-        self.assertIn("RETIRED (30 ideas, -0.20R", plays.label(plays.judge([-0.2] * 30)))
+        self.assertIn("RETIRED (20 ideas, -0.20R", plays.label(plays.judge(ev([-0.2] * 20), 5)))
+        self.assertIn("next check at 50 ideas, needs t ≥", plays.label(plays.judge(ev([0.3, -0.2] * 10), 5)))
+
+
+class Trials(unittest.TestCase):
+    def test_register_count_seed(self):
+        from core import trials
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(trials, "FILE", Path(d) / "t.json"):
+            self.assertEqual(trials.register(["A", "B"], "plays"), 2)
+            self.assertEqual(trials.register("A", "plays"), 0)
+            self.assertEqual(trials.count("plays"), 2)
+            bt = Path(d) / "bt" / "run1"
+            bt.mkdir(parents=True)
+            (bt / "trades.csv").write_text("family,strategy,setup,tenor,symbol,rule,r_net\n"
+                                           "levels,bull_call,break_up,weekly,NIFTY,kestrel,0.1\n"
+                                           "levels,bull_call,break_up,weekly,NIFTY,kestrel,0.2\n"
+                                           "levels,bull_call,break_up,weekly,NIFTY,hold,0.2\n")
+            self.assertEqual(len(trials.backtest_variants(Path(d) / "bt")), 2)
+            with mock.patch.object(trials, "backtest_variants", return_value=["x", "y"]):
+                n = trials.seed()
+            self.assertEqual(n["backtest"], 2)
+            self.assertEqual(trials.summary()["research"], len(trials.RESEARCH))
+
+
+class Slippage(unittest.TestCase):
+    def test_entry_slippage_and_ratio(self):
+        legs = [{"side": "B", "bid": 100.0, "ask": 102.0}, {"side": "S", "bid": 50.0, "ask": 51.0}]
+        self.assertEqual(fl.entry_slippage(legs, [101.5, 50.0]), (1.5, 1.0))     # paid 0.5 + 0.5 vs model 1.5
+        with tempfile.TemporaryDirectory() as d:
+            db = Path(d) / "f.db"
+            self.assertIsNone(fl.record_fill("r0", date(2026, 12, 7), "p", "NIFTY", "X", legs, [0, 50.0], 50, db))
+            for k in range(4):
+                fl.record_fill(f"r{k}", date(2026, 12, 7), "p", "NIFTY", "X", legs, [102.0, 49.5], 50.0, db)
+            s = fl.slippage_summary(db)
+            self.assertEqual((s["n"], s["model"], s["actual"], s["ratio"]), (4, 1.5, 2.0, None))   # too few
+            fl.record_fill("r9", date(2026, 12, 8), "p", "NIFTY", "X", legs, [102.0, 49.5], 50.0, db)
+            s = fl.slippage_summary(db)
+            self.assertEqual(s["ratio"], round(2.0 / 1.5, 2))
+            self.assertAlmostEqual(s["extra_r"], 0.01)
 
 
 class Evidence(unittest.TestCase):
@@ -35,8 +92,12 @@ class Evidence(unittest.TestCase):
         self.db = Path(self.dir.name) / "f.db"
         self.snap = mock.patch.object(plays, "SNAPSHOT", Path(self.dir.name) / "s.json")
         self.snap.start()
+        from core import trials
+        self.tr = mock.patch.object(trials, "FILE", Path(self.dir.name) / "trials.json")
+        self.tr.start()
 
     def tearDown(self):
+        self.tr.stop()
         self.snap.stop()
         self.dir.cleanup()
 
@@ -52,8 +113,13 @@ class Evidence(unittest.TestCase):
         ev = plays.evidence(self.db)
         self.assertEqual(list(ev), ["CHARTDESK·Breakout"])
         self.assertEqual(len(ev["CHARTDESK·Breakout"]), 2)
-        self.assertGreater(ev["CHARTDESK·Breakout"][0], 0)
-        self.assertLess(ev["CHARTDESK·Breakout"][1], 0)
+        self.assertGreater(ev["CHARTDESK·Breakout"][0][0], 0)
+        self.assertLess(ev["CHARTDESK·Breakout"][1][0], 0)
+        self.assertGreater(ev["CHARTDESK·Breakout"][0][1], 0)                       # spread paid, in R
+        from core import trials
+        self.assertEqual(trials.count("plays"), 0)
+        plays.statuses(self.db)
+        self.assertEqual(trials.count("plays"), 1)                                 # play registered as a trial
 
     def test_override_and_changes(self):
         self.day(date(2026, 12, 7), 263.0)

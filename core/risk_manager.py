@@ -176,21 +176,24 @@ class RiskManager:
             from core.events import describe
             blocks["event"] = f"{describe(events)} today: such days swing 2-6x normal. Standing aside."
         factor, why = 1.0, []
-        if dd >= 15 and self._risk.get("drawdown_half_size_15pct", True):
-            factor, why = 0.5, why + [f"{dd:.1f}% drawdown"]
+        if dd > 10 and self._risk.get("drawdown_half_size_15pct", True):
+            # smooth: full risk at 10% drawdown, half at 15%, a quarter near the 20% stop
+            factor, why = max(0.25, min(1.0, (20 - dd) / 10)), why + [f"{dd:.1f}% drawdown"]
         weekly = self._get_weekly_pnl() if weekly is None else weekly
         monthly = self._get_monthly_pnl() if monthly is None else monthly
         frac = float(self._risk.get("half_size_at_limit_share", 0.5))
         if weekly <= -frac * self._risk.get("max_weekly_loss_inr", float("inf")):
-            factor, why = 0.5, why + [f"week ₹{weekly:+,.0f}"]
+            factor, why = min(factor, 0.5), why + [f"week ₹{weekly:+,.0f}"]
         if monthly <= -frac * self._risk.get("max_monthly_loss_inr", float("inf")):
-            factor, why = 0.5, why + [f"month ₹{monthly:+,.0f}"]
+            factor, why = min(factor, 0.5), why + [f"month ₹{monthly:+,.0f}"]
+        factor = round(factor, 2)
         return {"blocks": blocks, "size_factor": factor,
-                "size_reason": ("half size: " + ", ".join(why)) if why else "", "loss_streak": streak,
+                "size_reason": (f"risk cut to {factor:.0%}: " + ", ".join(why)) if why else "", "loss_streak": streak,
                 "drawdown_pct": dd}
 
     def sized_lots(self, lots: int) -> tuple[int, str]:
-        """Lots after the drawdown size step-down. 0 means the trade is too small to halve: skip it."""
+        """Lots after the size step-down (multi-lot trades). Picks apply the factor to the rupee budget
+        instead, so a 1-lot trade gets a narrower spread (scanner.trade_quality.size_position)."""
         d = self.discipline()
         if d["size_factor"] >= 1:
             return lots, ""
@@ -333,7 +336,7 @@ class RiskManager:
                            "limit": ""})
         if disc["size_factor"] < 1:
             checks.append({"rule": "Size step-down", "passed": True, "value": disc["size_reason"],
-                           "limit": "", "warning": "Position size halved"})
+                           "limit": "", "warning": "Risk per trade reduced: narrower spreads only"})
 
         # 8. Market hours check
         now = datetime.now()

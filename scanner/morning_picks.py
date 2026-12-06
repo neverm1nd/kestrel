@@ -154,6 +154,21 @@ def _propose(order_mgr, idea: dict, cross: list[dict], prof: dict, lots: int, re
     return prop
 
 
+def record_real_fill(order_mgr, real_pid: str, paper_pid: str, idea: dict, quoted: list[dict],
+                     max_loss: float, day) -> dict | None:
+    """Compare a real entry's fills with the book quoted just before placing (for the paper slippage penalty)."""
+    from scanner import forward_log
+    prop = order_mgr.get_proposal(real_pid)
+    if prop is None:
+        return None
+    fills = {l.tradingsymbol: float(l.average_price or 0) for l in prop.legs if l.filled_quantity or l.average_price}
+    legs = [l for l in quoted if l.get("tradingsymbol") in fills]
+    if len(legs) != len(quoted):
+        return None
+    return forward_log.record_fill(real_pid, day, paper_pid, idea["symbol"], idea.get("play"), legs,
+                                   [fills[l["tradingsymbol"]] for l in legs], max_loss)
+
+
 def place_real(kite, order_mgr, paper_pid: str, now=None) -> dict:
     """The "Place for real" button on a paper pick: re-price at the live book and place it in Kite (MIS)."""
     from scanner import approval
@@ -188,12 +203,15 @@ def place_real(kite, order_mgr, paper_pid: str, now=None) -> dict:
         q = idea["lot"] * p["lots"]
         return {"ok": False, "message": (f"Prices moved: max risk is now ₹{prof['max_loss'] * q:,.0f} against "
                                          f"₹{p['max_loss'] * q:,.0f} in the paper pick. Nothing was placed.")}
-    lots = min(p["lots"], tq.size_position(prof["max_loss"], idea["lot"], tq.load_plan(), None)["lots"])
     risk = getattr(order_mgr, "_risk", None)
-    if risk is not None and hasattr(risk, "sized_lots") and lots >= 1:
-        lots, why = risk.sized_lots(lots)
-        if lots < 1:
-            return {"ok": False, "message": f"Not placed: {why}. A 1-lot trade cannot be halved, so it is skipped."}
+    disc = risk.discipline() if risk is not None and hasattr(risk, "discipline") else {}
+    factor = float(disc.get("size_factor", 1.0))
+    size = tq.size_position(prof["max_loss"], idea["lot"], tq.load_plan(), None, factor)
+    lots = min(p["lots"], size["lots"])
+    if lots < 1 and factor < 1:
+        return {"ok": False, "message": (f"Not placed: {disc.get('size_reason')}, so the risk budget is "
+                                         f"₹{size['budget_inr']:,.0f} and this spread risks ₹{size.get('per_lot_inr', 0):,.0f} "
+                                         "per lot. Only narrower spreads are allowed until then.")}
     if lots < 1:
         return {"ok": False, "message": "Over the risk budget at live prices. Nothing was placed."}
     prop = _propose(order_mgr, idea, cross, prof, lots)
@@ -209,6 +227,13 @@ def place_real(kite, order_mgr, paper_pid: str, now=None) -> dict:
             forward_log.mark_taken(paper_pid)
         except Exception as e:
             logger.warning(f"Forward log: real placement not flagged: {e}")
+        try:
+            slip = record_real_fill(order_mgr, prop.proposal_id, paper_pid, idea, legs, prof["max_loss"], now.date())
+            if slip:
+                res["message"] += (f"\nEntry slippage: paid {slip['actual']:+.2f}/unit vs mid, model assumed "
+                                   f"{slip['model']:.2f}.")
+        except Exception as e:
+            logger.warning(f"Entry slippage not recorded: {e}")
     q = idea["lot"] * lots
     prices = ", ".join(f"{'BUY' if l['side'] == 'B' else 'SELL'} {l['tradingsymbol']} @ {l['price']:.2f}" for l in cross)
     return {"ok": res["ok"], "real_pid": prop.proposal_id,
@@ -525,7 +550,15 @@ def run(kite, order_mgr, send, today: date | None = None, force: bool = False, s
             send(f"{slot} picks: no ideas to price ({origin}). Nothing to trade.", None)
         _last_run.update(result)
         return result
-    priced = tq.evaluate_ideas(kite, ideas, today)
+    risk = getattr(order_mgr, "_risk", None)
+    try:
+        disc = risk.discipline() if risk is not None and hasattr(risk, "discipline") else None
+    except Exception as e:
+        logger.warning(f"Discipline state not read: {e}")
+        disc = None
+    factor = float((disc or {}).get("size_factor", 1.0))
+    # Smaller rupee risk is applied as a narrower spread (paper and real alike), so it can be measured.
+    priced = tq.evaluate_ideas(kite, ideas, today, budget_factor=factor)
     from scanner import forward_log
     gaps = forward_log.open_gaps(kite, [i["symbol"] for i in priced["ideas"] if i.get("symbol")])
     from core import day_type
@@ -558,12 +591,6 @@ def run(kite, order_mgr, send, today: date | None = None, force: bool = False, s
     for e in earlier:
         d = e["idea"].get("direction")
         dir_count[d] = dir_count.get(d, 0) + 1
-    risk = getattr(order_mgr, "_risk", None)
-    try:
-        disc = risk.discipline() if risk is not None and hasattr(risk, "discipline") else None
-    except Exception as e:
-        logger.warning(f"Discipline state not read: {e}")
-        disc = None
     blocked: dict[str, str] = {}
     from core import plays
     try:
@@ -575,8 +602,6 @@ def run(kite, order_mgr, send, today: date | None = None, force: bool = False, s
     def _rules(idea, lots):
         """Discipline rules that would stop this trade if it were real."""
         r = list((disc or {}).get("blocks", {}))
-        if disc and disc.get("size_factor", 1) < 1 and int(lots * disc["size_factor"]) < 1:
-            r.append("size step-down")
         d = idea.get("direction")
         if d in ("bullish", "bearish") and dir_count.get(d, 0) >= max_same:
             r.append("direction cap")
@@ -611,7 +636,8 @@ def run(kite, order_mgr, send, today: date | None = None, force: bool = False, s
             _post(idea, "unlimited risk")
             continue
         # Recheck size at the crossing prices (they are worse than mid).
-        lots = min(lots, tq.size_position(prof["max_loss"], idea["lot"], tq.load_plan(), priced.get("vix"))["lots"])
+        lots = min(lots, tq.size_position(prof["max_loss"], idea["lot"], tq.load_plan(), priced.get("vix"),
+                                          factor)["lots"])
         cap = max_lots_setting()
         if cap:
             lots = min(lots, cap)
@@ -619,12 +645,7 @@ def run(kite, order_mgr, send, today: date | None = None, force: bool = False, s
             _post(idea, "over the risk budget at fill prices")
             continue
         rules = _rules(idea, lots)
-        if not paper and disc and disc.get("size_factor", 1) < 1:
-            lots = int(lots * disc["size_factor"])
-            if lots < 1:
-                _post(idea, disc.get("size_reason") or "size step-down")
-                continue
-        if not paper and rules and "size step-down" not in rules:
+        if not paper and rules:
             _post(idea, "discipline: " + ", ".join(rules))
             continue
         if paper:

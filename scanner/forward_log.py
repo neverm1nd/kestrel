@@ -33,6 +33,7 @@ _lock = threading.Lock()
 # Big-gap days: the index opened 1%+ away from yesterday's close. Over 2016-26 such days swung 20-30% more
 # than India VIX implied (research/global_cues.py), so picks on them are flagged to see if they do worse.
 BIG_GAP_PCT = 1.0
+SLIP_MIN = 5                          # real fills needed before measured slippage is applied to paper results
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ideas (
@@ -44,6 +45,8 @@ CREATE TABLE IF NOT EXISTS ideas (
   status TEXT, marks TEXT DEFAULT '[]', pnl_hold REAL, pnl_kestrel REAL, exit_kestrel TEXT,
   cost_hold REAL, cost_kestrel REAL, settle_spot REAL, settled_day TEXT, pnl_eod REAL, cost_eod REAL
 );
+CREATE TABLE IF NOT EXISTS fills (real_pid TEXT PRIMARY KEY, day TEXT, paper_pid TEXT, symbol TEXT, play TEXT,
+  legs INTEGER, model_half REAL, actual REAL, max_loss REAL, at TEXT);
 CREATE TABLE IF NOT EXISTS pick_runs (day TEXT, slot TEXT, origin TEXT, ideas INTEGER, selected INTEGER,
   sent INTEGER, errors INTEGER, at TEXT, PRIMARY KEY (day, slot));
 """
@@ -168,6 +171,44 @@ def record(day: date, priced: dict, origin: str | None, sent: dict[str, str], po
                     (day.isoformat(), slot, origin, len(ideas), sum(1 for i in ideas if i.get("selected")),
                      len(sent), errors, datetime.now().isoformat(timespec="seconds")))
     return stored
+
+
+def entry_slippage(legs: list[dict], fills: list[float]) -> tuple[float, float]:
+    """(spread the model assumed, spread actually paid) per unit at entry, both against the mid at placement.
+    legs carry side, bid, ask (mid = halfway); fills are the average fill prices in the same order."""
+    model = actual = 0.0
+    for l, f in zip(legs, fills):
+        mid = (l["bid"] + l["ask"]) / 2
+        model += (l["ask"] - l["bid"]) / 2
+        actual += (f - mid) if l["side"] == "B" else (mid - f)
+    return round(model, 2), round(actual, 2)
+
+
+def record_fill(real_pid: str, day: date, paper_pid: str, symbol: str, play: str | None, legs: list[dict],
+                fills: list[float], max_loss: float, db: Path | None = None) -> dict | None:
+    """Store a real entry's slippage against the paper model. Skipped if any leg has no fill or no book."""
+    if not fills or len(fills) != len(legs) or any(not f for f in fills) or \
+            any(not (l.get("bid") and l.get("ask")) for l in legs):
+        return None
+    model, actual = entry_slippage(legs, fills)
+    with _lock, _db(db) as con:
+        con.execute("INSERT OR REPLACE INTO fills VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    (real_pid, day.isoformat(), paper_pid, symbol, play, len(legs), model, actual, max_loss,
+                     datetime.now().isoformat(timespec="seconds")))
+    return {"model": model, "actual": actual}
+
+
+def slippage_summary(db: Path | None = None) -> dict:
+    """Real entries measured so far: n, average modelled and paid spread per unit, and ratio paid/modelled
+    (ratio is None until there are SLIP_MIN fills)."""
+    with _lock, _db(db) as con:
+        rows = con.execute("SELECT model_half, actual, max_loss FROM fills").fetchall()
+    n = len(rows)
+    model = sum(r[0] for r in rows)
+    actual = sum(r[1] for r in rows)
+    return {"n": n, "model": round(model / n, 2) if n else None, "actual": round(actual / n, 2) if n else None,
+            "extra_r": round(sum((r[1] - r[0]) / r[2] for r in rows if r[2]) / n, 3) if n else None,
+            "ratio": round(actual / model, 2) if n >= SLIP_MIN and model > 0 else None}
 
 
 def mark_taken(pid: str, db: Path | None = None) -> None:

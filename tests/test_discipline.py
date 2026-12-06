@@ -72,7 +72,11 @@ class Discipline(unittest.TestCase):
         self.assertIn("drawdown_pause", self.rm.discipline(0, 0, 11.0)["blocks"])          # a new drawdown
 
     def test_half_size(self):
-        self.assertEqual(self.rm.discipline(0, 0, 16.0)["size_factor"], 0.5)
+        self.assertEqual(self.rm.discipline(0, 0, 10.0)["size_factor"], 1.0)
+        self.assertEqual(self.rm.discipline(0, 0, 11.0)["size_factor"], 0.9)          # smooth from 10%
+        self.assertEqual(self.rm.discipline(0, 0, 15.0)["size_factor"], 0.5)
+        self.assertEqual(self.rm.discipline(0, 0, 19.5)["size_factor"], 0.25)         # floor near the stop
+        self.assertEqual(self.rm.discipline(-30000, 0, 16.0)["size_factor"], 0.4)     # the smaller one wins
         self.assertEqual(self.rm.discipline(-30000, 0, 0)["size_factor"], 0.5)         # half the weekly limit
         self.assertEqual(self.rm.discipline(-29999, -49999, 0)["size_factor"], 1.0)
         with mock.patch.object(self.rm, "discipline", return_value={"size_factor": 0.5, "size_reason": "half size: x"}):
@@ -101,11 +105,13 @@ class PlaceForRealSize(unittest.TestCase):
         t = PlaceForReal("test_places_at_live_prices_once")
         t.setUp()
         try:
-            t.om._risk = SimpleNamespace(sized_lots=lambda lots: (0, "half size: 16.0% drawdown"))
+            t.om._risk = SimpleNamespace(discipline=lambda: {"size_factor": 0.01,
+                                                             "size_reason": "risk cut to 1%: 16.0% drawdown"})
             from tests.test_research import FakeKite
             res, ap = t.place(FakeKite({"NIFTY26D1525800CE": 245.0, "NIFTY26D1526100CE": 123.0}, 25700.0))
             self.assertFalse(res["ok"])
             self.assertIn("16.0% drawdown", res["message"])
+            self.assertIn("Only narrower spreads", res["message"])
             ap.assert_not_called()
         finally:
             t.tearDown()
@@ -154,3 +160,29 @@ class PaperTags(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WidthIsSize(unittest.TestCase):
+    def test_budget_factor_turns_wide_spreads_to_zero_lots(self):
+        from scanner import trade_quality as tq
+        plan = {"account": {"capital_allocated": 1000000},
+                "risk": {"max_risk_per_trade_inr": 10000, "max_risk_per_trade_pct": 5, "max_lots_per_position": 1}}
+        self.assertEqual(tq.size_position(120, 65, plan)["lots"], 1)                  # ₹7,800 a lot: fits
+        half = tq.size_position(120, 65, plan, factor=0.5)
+        self.assertEqual((half["lots"], half["budget_inr"]), (0, 5000))                # too wide at half budget
+        self.assertEqual(tq.size_position(60, 65, plan, factor=0.5)["lots"], 1)       # the narrow variant fits
+
+    def test_run_prices_with_the_discipline_factor(self):
+        from tests.test_paper import LaterRuns
+        from scanner import morning_picks as mp
+        t = LaterRuns("test_schedule")
+        t.setUp()
+        try:
+            om = SimpleNamespace(_risk=SimpleNamespace(discipline=lambda: {"blocks": {}, "size_factor": 0.5,
+                                                                            "size_reason": "x"}))
+            with mock.patch.object(mp, "report_ideas", return_value=([{"id": "x"}], "f")), \
+                    mock.patch.object(mp.tq, "evaluate_ideas", return_value=t.priced("NIFTY")) as ev:
+                mp.run(object(), om, lambda txt, b=None, silent=False: None, today=date(2026, 12, 7), slot="09:30")
+            self.assertEqual(ev.call_args.kwargs.get("budget_factor"), 0.5)
+        finally:
+            t.tearDown()

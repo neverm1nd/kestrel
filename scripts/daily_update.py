@@ -77,7 +77,7 @@ def kite_logged_in() -> bool:
 def main() -> int:
     start = (date.today() - timedelta(days=15)).isoformat()
     results = {
-        "NSE F&O files": run("NSE F&O files", ["scripts/fetch_nse_fo.py", "--start", start]),
+        "NSE F&O files": run("NSE F&O files", ["scripts/fetch_nse_fo.py", "--start", start, "--what", "all"]),
         "Market context": run("Market context", ["scripts/fetch_macro.py", "--start", start]),
         "NSE stock options, delivery, MWPL": run("NSE stock options, delivery, MWPL",
                                                  ["-m", "levels.nse_extra", "--start", start]),

@@ -49,6 +49,9 @@ OPT_FIELDS = ["date", "symbol", "expiry", "strike", "type", "open", "high", "low
               "volume", "turnover", "oi", "chg_oi", "underlying", "fmt"]
 OPT_MAX_DTE = 45
 OPT_MONEYNESS = 0.08
+# Per-stock option contracts, kept per strike (same columns and filters as index options). Stored forward
+# from when this was added, in data/nse_fo/stkopt_YYYY.csv.gz, tracked in status_stk.csv.
+STK_STATUS_FILE = FO_DIR / "status_stk.csv"
 
 
 def _f(x) -> float:
@@ -87,11 +90,13 @@ def parse_options(csv_text: str) -> tuple[list, str]:
     return _options(recs, fmt), fmt
 
 
-def _options(recs: list, fmt: str) -> list:
+def _options(recs: list, fmt: str, stock: bool = False) -> list:
     out = []
     for r in recs:
         if fmt == "old":
-            if r.get("INSTRUMENT") != "OPTIDX" or r.get("SYMBOL") not in OPT_SYMBOLS:
+            if r.get("INSTRUMENT") != ("OPTSTK" if stock else "OPTIDX"):
+                continue
+            if not stock and r.get("SYMBOL") not in OPT_SYMBOLS:
                 continue
             out.append({"symbol": r["SYMBOL"], "expiry": _d(r.get("EXPIRY_DT")), "strike": _f(r.get("STRIKE_PR")),
                         "type": r.get("OPTION_TYP", ""), "open": _f(r.get("OPEN")), "high": _f(r.get("HIGH")),
@@ -99,7 +104,9 @@ def _options(recs: list, fmt: str) -> list:
                         "volume": _f(r.get("CONTRACTS")), "turnover": _f(r.get("VAL_INLAKH")) * 1e5,
                         "oi": _f(r.get("OPEN_INT")), "chg_oi": _f(r.get("CHG_IN_OI")), "underlying": 0.0})
         else:
-            if r.get("FinInstrmTp") != "IDO" or r.get("TckrSymb") not in OPT_SYMBOLS:
+            if r.get("FinInstrmTp") != ("STO" if stock else "IDO"):
+                continue
+            if not stock and r.get("TckrSymb") not in OPT_SYMBOLS:
                 continue
             out.append({"symbol": r["TckrSymb"], "expiry": _d(r.get("XpryDt") or r.get("FininstrmActlXpryDt")),
                         "strike": _f(r.get("StrkPric")), "type": r.get("OptnTp", ""), "open": _f(r.get("OpnPric")),
@@ -110,9 +117,15 @@ def _options(recs: list, fmt: str) -> list:
     return out
 
 
+def parse_stock_options(csv_text: str) -> tuple[list, str]:
+    """Stock option rows from one bhavcopy CSV, normalised (not yet filtered)."""
+    recs, fmt = _records(csv_text)
+    return _options(recs, fmt, stock=True), fmt
+
+
 def filter_options(opts: list, fut_agg: list, day: date, fmt: str) -> list:
-    """Keep near strikes and expiries that traded or had OI. Index level = near-month future close."""
-    level = {r["symbol"]: r["near_close"] for r in fut_agg if r["kind"] == "IDX" and r["near_close"]}
+    """Keep near strikes and expiries that traded or had OI. Level = near-month future close (index or stock)."""
+    level = {r["symbol"]: r["near_close"] for r in fut_agg if r["near_close"]}
     out = []
     for o in opts:
         und = level.get(o["symbol"]) or o["underlying"]
@@ -189,8 +202,11 @@ def _get(url: str, timeout: int = 30) -> bytes | None:
         raise
 
 
-def fetch_day_all(day: date) -> tuple[list, list, str]:
-    """(futures summary, filtered index options, status). Status is 'ok' or 'holiday' (no file)."""
+def fetch_day_all(day: date, stk: bool = False):
+    """
+    (futures summary, filtered index options, status). Status is 'ok' or 'holiday' (no file).
+    With stk=True, returns (futures, index options, filtered stock options, status) from the same download.
+    """
     for url in urls_for(day):
         data = _get(url)
         if data is None:
@@ -202,8 +218,11 @@ def fetch_day_all(day: date) -> tuple[list, list, str]:
         fut = _futures(recs, fmt)
         if fut:
             agg = aggregate(fut, day, fmt)
-            return agg, filter_options(_options(recs, fmt), agg, day, fmt), "ok"
-    return [], [], "holiday"
+            opt = filter_options(_options(recs, fmt), agg, day, fmt)
+            if stk:
+                return agg, opt, filter_options(_options(recs, fmt, stock=True), agg, day, fmt), "ok"
+            return agg, opt, "ok"
+    return ([], [], [], "holiday") if stk else ([], [], "holiday")
 
 
 def fetch_day(day: date) -> tuple[list, str]:
@@ -242,11 +261,12 @@ def _append(path: Path, fields: list, rows: list) -> None:
 def fetch_range(start: date, end: date, sleep_sec: float = 0.4, log=print, sleep=time.sleep,
                 want: tuple = ("fut", "opt")) -> dict:
     """
-    Fetch every weekday in [start, end] whose futures or options (as wanted) are not yet stored.
-    Each file is downloaded once and both parts are written as needed. Safe to stop and re-run.
+    Fetch every weekday in [start, end] whose futures, index options or stock options (as wanted) are not yet
+    stored. Each file is downloaded once and all wanted parts are written from it. Safe to stop and re-run.
     """
     FO_DIR.mkdir(parents=True, exist_ok=True)
-    status_files = {"fut": STATUS_FILE, "opt": FO_DIR / OPT_STATUS_FILE.name}
+    status_files = {"fut": STATUS_FILE, "opt": FO_DIR / OPT_STATUS_FILE.name, "stk": FO_DIR / STK_STATUS_FILE.name}
+    names = {"fut": "futures", "opt": "index options", "stk": "stock options"}
     done = {k: read_status(status_files[k]) for k in want}
     days = [start + timedelta(days=k) for k in range((end - start).days + 1)]
 
@@ -254,16 +274,20 @@ def fetch_range(start: date, end: date, sleep_sec: float = 0.4, log=print, sleep
         return done[k].get(d.isoformat()) not in ("ok", "holiday")
     todo = [d for d in days if d.weekday() < 5 and any(pending(d, k) for k in want)]
     counts = {"ok": 0, "holiday": 0, "error": 0, "todo": len(todo)}
-    log(f"{len(todo)} days to fetch for {' and '.join('futures' if k == 'fut' else 'options' for k in want)} "
+    log(f"{len(todo)} days to fetch for {' and '.join(names[k] for k in want)} "
         f"({len(days)} days in range)")
     blocked = 0
     for n, d in enumerate(todo, 1):
         for attempt in range(3):
             try:
-                fut, opt, status = fetch_day_all(d)
+                if "stk" in want:
+                    fut, opt, stk, status = fetch_day_all(d, stk=True)
+                else:
+                    fut, opt, status = fetch_day_all(d)
+                    stk = []
                 break
             except Exception as e:
-                status, fut, opt = f"error: {e}", [], []
+                status, fut, opt, stk = f"error: {e}", [], [], []
                 if "403" in str(e) or "429" in str(e):
                     sleep(30 * (attempt + 1))
                 else:
@@ -273,6 +297,8 @@ def fetch_range(start: date, end: date, sleep_sec: float = 0.4, log=print, sleep
                 _append(FO_DIR / f"fut_{d.year}.csv", FIELDS, fut)
             if "opt" in want and pending(d, "opt") and opt:
                 _append_gz(FO_DIR / f"opt_{d.year}.csv.gz", OPT_FIELDS, opt)
+            if "stk" in want and pending(d, "stk") and stk:
+                _append_gz(FO_DIR / f"stkopt_{d.year}.csv.gz", OPT_FIELDS, stk)
             blocked = 0
         elif status.startswith("error"):
             blocked += 1
@@ -304,14 +330,17 @@ def load_futures(kind: str | None = None):
     return df[df["kind"] == kind] if kind else df
 
 
-def load_options(symbol: str | None = None, start=None, end=None):
-    """Stored index options as one DataFrame (needs pandas), optionally for one index and a date range."""
+def load_options(symbol: str | None = None, start=None, end=None, prefix: str = "opt_"):
+    """
+    Stored options as one DataFrame (needs pandas), optionally for one symbol and a date range.
+    prefix "opt_" for index options, "stkopt_" for stock options.
+    """
     import pandas as pd
-    files = sorted(FO_DIR.glob("opt_*.csv.gz"))
+    files = sorted(FO_DIR.glob(f"{prefix}*.csv.gz"))
     if start is not None:
-        files = [f for f in files if int(f.name[4:8]) >= pd.Timestamp(start).year]
+        files = [f for f in files if int(f.name[len(prefix):len(prefix) + 4]) >= pd.Timestamp(start).year]
     if end is not None:
-        files = [f for f in files if int(f.name[4:8]) <= pd.Timestamp(end).year]
+        files = [f for f in files if int(f.name[len(prefix):len(prefix) + 4]) <= pd.Timestamp(end).year]
     parts = []
     for f in files:
         df = pd.read_csv(f, compression="gzip")
@@ -329,6 +358,41 @@ def load_options(symbol: str | None = None, start=None, end=None):
         df = df[df["date"] <= pd.Timestamp(end)]
     return df.drop_duplicates(["date", "symbol", "expiry", "strike", "type"], keep="last").sort_values(
         ["symbol", "date", "expiry", "strike", "type"]).reset_index(drop=True)
+
+
+def read_side(opt_type: str, oi_chg: float, premium_chg: float) -> str:
+    """
+    What the change in one contract's OI and premium suggests, on the same strike and expiry.
+    OI up and premium up: buying. OI up and premium down: writing. OI down: the same two, unwinding or covering.
+    Standard reading, not a guarantee: a hedged or spread position can look the same.
+    """
+    side = "call" if opt_type == "CE" else "put"
+    if oi_chg > 0:
+        return f"{side} buying" if premium_chg > 0 else f"{side} writing" if premium_chg < 0 else "unclear"
+    if oi_chg < 0:
+        return f"{side} short covering" if premium_chg > 0 else f"{side} long unwinding" if premium_chg < 0 else "unclear"
+    return "no change"
+
+
+def strike_moves(symbol: str, day, prev_day, store: str = "stkopt_") -> "pd.DataFrame":
+    """
+    Per contract (expiry, strike, type): OI and close on prev_day and day, the changes, and read_side().
+    Contracts with no trade on day are marked 'no trades' rather than classified.
+    """
+    import pandas as pd
+    df = load_options(symbol, start=prev_day, end=day, prefix=store)
+    if df is None or df.empty:
+        return pd.DataFrame()
+    key = ["expiry", "strike", "type"]
+    today = df[df["date"] == pd.Timestamp(day)].set_index(key)
+    before = df[df["date"] == pd.Timestamp(prev_day)].set_index(key)
+    prev = before[["oi", "close"]].rename(columns={"oi": "oi_prev", "close": "close_prev"})
+    m = today[["oi", "close", "volume", "underlying"]].join(prev, how="inner")
+    m["chg_oi"] = m["oi"] - m["oi_prev"]
+    m["premium_chg_pct"] = 100 * (m["close"] / m["close_prev"] - 1)
+    m["read"] = [("no trades" if v == 0 else read_side(t, c, p)) for (e, k, t), c, p, v in
+                 zip(m.index, m["chg_oi"], m["premium_chg_pct"], m["volume"])]
+    return m.reset_index().sort_values("chg_oi", key=abs, ascending=False)
 
 
 def build_membership(df=None, path: Path = MEMBERSHIP_FILE) -> int:

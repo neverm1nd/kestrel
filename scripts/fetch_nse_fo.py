@@ -8,6 +8,8 @@ The first run fetches about 2,700 days and can take an hour or more. Progress is
 stop it any time and run the same command to continue. It stores futures summaries
 (data\\nse_fo\\fut_YYYY.csv) and near-the-money index options (data\\nse_fo\\opt_YYYY.csv.gz), tracked
 separately: days whose futures are already stored are fetched again only for their options.
+Stock options are kept per strike too (data\\nse_fo\\stkopt_YYYY.csv.gz), from the same download:
+--what strikes fills only those, --what all fills futures, index options and stock options together.
 At the end it writes data\\fno_membership.csv.
 """
 from __future__ import annotations
@@ -29,10 +31,12 @@ def main() -> int:
     ap.add_argument("--end", default=date.today().isoformat())
     ap.add_argument("--sleep", type=float, default=0.4, help="seconds between requests")
     ap.add_argument("--membership-only", action="store_true", help="rebuild the membership list from stored data")
-    ap.add_argument("--what", choices=["both", "futures", "options"], default="both")
+    ap.add_argument("--what", choices=["both", "futures", "options", "strikes", "all"], default="both",
+                    help="both: futures and index options; all: also stock options per strike")
     args = ap.parse_args()
     if not args.membership_only:
-        want = {"both": ("fut", "opt"), "futures": ("fut",), "options": ("opt",)}[args.what]
+        want = {"both": ("fut", "opt"), "futures": ("fut",), "options": ("opt",), "strikes": ("stk",),
+                "all": ("fut", "opt", "stk")}[args.what]
         counts = nse_fo.fetch_range(date.fromisoformat(args.start), date.fromisoformat(args.end), args.sleep,
                                     want=want)
         print(f"Fetched: {counts.get('ok', 0)} trading days, {counts.get('holiday', 0)} holidays, "

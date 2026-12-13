@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api.js';
+import { useStore } from '../store.jsx';
 import { formatINR, pnlClass } from '../format.js';
 
 const REFRESH_MS = 30000;
@@ -34,6 +35,8 @@ function changeText(pct) {
 }
 
 export default function Overview() {
+  const { kite } = useStore();
+  const authed = kite.authenticated;
   const [now, setNow] = useState(() => new Date());
   const [live, setLive] = useState({ nifty: null, bnf: null, niftyChg: 0, bnfChg: 0 });
   const [vixText, setVixText] = useState('--');
@@ -66,6 +69,7 @@ export default function Overview() {
   }, []);
 
   const refreshLive = useCallback(async () => {
+    if (!authed) return; // Live data needs a Kite login.
     try {
       const d = await api('/api/live/snapshot');
       const vix = d.india_vix || 0;
@@ -82,7 +86,7 @@ export default function Overview() {
     } catch {
       // Not connected: leave the panels as they are.
     }
-  }, []);
+  }, [authed]);
 
   // First load, then refresh every 30 seconds.
   useEffect(() => {

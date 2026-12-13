@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { Panel, Metric } from '../components/ui.jsx';
+import { isOutlier } from './OIScanner.jsx';
 import { fmtDate } from '../dates.js';
 
 // Every factor gets one equal vote: +1 bullish, -1 bearish, 0 neutral, null = no data.
@@ -43,7 +44,7 @@ export default function DayTrend() {
       api('/api/fii-dii'),
       api('/api/market/futures'),
       api('/api/engine/nearest-expiry?underlying=NIFTY'),
-      api('/api/scanner/oi/summary'),
+      api('/api/scanner/oi/results'),
       api('/api/market/news'),
       api('/api/market/upcoming'),
       api('/api/live/snapshot'),
@@ -70,10 +71,12 @@ export default function DayTrend() {
     const futNet = fo?.days ? fo.fut_net : null;
     const pcr = isNum(chain?.pcr) ? chain.pcr : null;
     const mpPct = chain?.spot_vs_max_pain?.pct;
-    const scan = val(oi);
-    const scanned = scan?.scanned > 0;
-    const longB = scan?.long_buildup || 0;
-    const shortB = scan?.short_buildup || 0;
+    // Only outliers count: a clear move in price and in OI, not a near-zero flip.
+    const oiRows = rowsOf(val(oi));
+    const outl = oiRows.filter(isOutlier);
+    const longB = outl.filter((r) => r.signal === 'long_buildup').length;
+    const shortB = outl.filter((r) => r.signal === 'short_buildup').length;
+    const oiVotes = longB + shortB;
 
     const list = [
       {
@@ -108,9 +111,17 @@ export default function DayTrend() {
         vote: isNum(mpPct) ? band(-mpPct, MAX_PAIN_PCT) : null,
       },
       {
-        name: 'OI scanner buildup',
-        reading: scanned ? `${longB} long · ${shortB} short` : 'not scanned yet',
-        vote: scanned ? (longB > shortB ? 1 : shortB > longB ? -1 : 0) : null,
+        name: 'OI outliers (price and OI both moving)',
+        reading: oiRows.length ? `${longB} long · ${shortB} short buildup outliers` : 'not scanned yet',
+        // Needs at least 3 outliers, and 60% of them must agree.
+        vote:
+          oiRows.length === 0
+            ? null
+            : oiVotes < 3
+              ? 0
+              : Math.max(longB, shortB) / oiVotes >= 0.6
+                ? longB > shortB ? 1 : -1
+                : 0,
       },
     ];
 

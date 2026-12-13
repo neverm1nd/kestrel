@@ -18,10 +18,22 @@ const STRENGTHS = [
 ];
 const SCHEDULE = '10:15 — 15:30 IST';
 
+// An outlier needs a clear move in price AND in open interest. Small moves near zero
+// flip the buildup/covering label, so they are hidden in the default view.
+export const OUTLIER_PRICE_PCT = 1.0;
+export const OUTLIER_OI_PCT = 5.0;
+export const isOutlier = (r) =>
+  Math.abs(r.price_change_pct || 0) >= OUTLIER_PRICE_PCT && Math.abs(r.oi_change_pct || 0) >= OUTLIER_OI_PCT;
+const VIEWS = [
+  ['outliers', `Outliers only (price ≥ ${OUTLIER_PRICE_PCT}%, OI ≥ ${OUTLIER_OI_PCT}%)`],
+  ['all', 'All stocks'],
+];
+
 export default function OIScanner() {
   const { log } = useStore();
   const [signal, setSignal] = useState('');
   const [strength, setStrength] = useState('0');
+  const [view, setView] = useState('outliers');
   const [summary, setSummary] = useState({});
   const [results, setResults] = useState([]);
   const [scanner, setScanner] = useState({ running: false });
@@ -94,7 +106,8 @@ export default function OIScanner() {
     }
   }
 
-  const byName = (name) => results.filter((r) => r.signal === name);
+  const shown = view === 'outliers' ? results.filter(isOutlier) : results;
+  const byName = (name) => shown.filter((r) => r.signal === name);
   const longs = byName('long_buildup');
   const shorts = byName('short_buildup');
   const sc = byName('short_covering');
@@ -131,6 +144,7 @@ export default function OIScanner() {
         <Btn tone="red" onClick={stopScanner}>{'■'} Stop</Btn>
         <span className="grow" />
         <Select value={signal} onChange={setSignal} options={SIGNALS} className="input" />
+        <Select value={view} onChange={setView} options={VIEWS} className="input" />
         <Select value={strength} onChange={setStrength} options={STRENGTHS} className="input small-input" />
       </div>
 

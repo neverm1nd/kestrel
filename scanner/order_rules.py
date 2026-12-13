@@ -1,0 +1,74 @@
+"""Pure order rules: approval window, spot guard, limit-chase prices and partial-fill decisions.
+
+Nothing here talks to Kite. The approval path and the executor call these functions, so they can be tested
+on their own.
+"""
+TICK = 0.05                  # Kite tick for these prices
+MIN_STEP = 0.10              # smallest price step per retry
+SPREAD_STEP = 0.25           # retry step as a share of the bid-ask spread
+FINAL_CROSS = 0.75           # final retry may move this share of the spread past mid
+MAX_SLIPPAGE_PCT = 1.5       # never pay or receive more than this from mid
+RETRY_SECONDS = 5            # a new price every 5 seconds: 4 attempts over 15 seconds
+
+
+def ttl_minutes(dte: int | None) -> int:
+    """Approval window: 10 minutes at 3 or more DTE, 5 at 1 to 2 DTE, 2 at 0 DTE. Unknown DTE gets 5."""
+    if dte is None:
+        return 5
+    if dte >= 3:
+        return 10
+    if dte >= 1:
+        return 5
+    return 2
+
+
+def spot_limit_pct(dte: int | None) -> float:
+    """Largest spot move allowed before approval: 0.25%, or 0.15% on 0 DTE."""
+    return 0.15 if dte == 0 else 0.25
+
+
+def spot_blocked(reference: float, now: float | None, dte: int | None) -> bool:
+    """True when the underlying has moved too far since the proposal was made, or cannot be checked."""
+    if not reference or reference <= 0:
+        return True
+    if now is None or now <= 0:
+        return True
+    return abs(now - reference) / reference * 100 > spot_limit_pct(dte)
+
+
+def round_tick(x: float) -> float:
+    return round(round(x / TICK) * TICK, 2)
+
+
+def chase_prices(bid: float, ask: float, side: str) -> list[float]:
+    """Four limit prices for one leg, at t = 0, 5, 10 and 15 seconds.
+    The first is the mid. Retries step by 25% of the spread (at least 0.10). The final retry may move
+    75% of the spread past mid, and no attempt may be more than 1.5% from mid."""
+    if side not in ("BUY", "SELL"):
+        raise ValueError("side must be BUY or SELL")
+    if bid <= 0 or ask <= 0 or ask < bid:
+        raise ValueError("need a valid bid and ask")
+    mid = (bid + ask) / 2
+    spread = ask - bid
+    step = max(MIN_STEP, SPREAD_STEP * spread)
+    cap = mid * MAX_SLIPPAGE_PCT / 100
+    offsets = [0.0, step, 2 * step, FINAL_CROSS * spread]
+    sign = 1 if side == "BUY" else -1
+    prices = []
+    for o in offsets:
+        off = min(o, cap)
+        prices.append(round_tick(mid + sign * off))
+    return prices
+
+
+def leg_order(legs: list[dict]) -> list[dict]:
+    """Buy legs first (the hedge), then sell legs (the short leg). The order inside each group is kept."""
+    return ([l for l in legs if l.get("transaction_type") == "BUY"]
+            + [l for l in legs if l.get("transaction_type") == "SELL"])
+
+
+def partial_action(hedge_filled: bool, short_filled: bool) -> str | None:
+    """A spread with the hedge filled and the short leg unfilled needs a decision now, not a retry."""
+    if hedge_filled and not short_filled:
+        return "alert_force_or_square_hedge"
+    return None

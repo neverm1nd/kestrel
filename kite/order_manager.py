@@ -317,6 +317,16 @@ class OrderManager:
     def get_proposal(self, proposal_id: str) -> TradeProposal | None:
         return self._proposals.get(proposal_id)
 
+    def refresh_proposal(self, proposal_id: str, spot: float) -> bool:
+        """Re-base a pending proposal on a fresh spot and restart its approval clock."""
+        p = self._proposals.get(proposal_id)
+        if p is None:
+            return False
+        p.spot_at_entry = spot
+        p.timestamp = datetime.now().isoformat(timespec="seconds")
+        self._save()
+        return True
+
     def execute_proposal(self, proposal_id: str, emotion: str = "calm") -> dict:
         with self._exec_lock:
             try:

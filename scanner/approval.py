@@ -9,11 +9,32 @@ The one approval path, used by Telegram buttons and the dashboard's Approve butt
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import date, datetime
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_TTL_SEC = 900
+
+
+def _spot_now(kite, underlying: str):
+    """Live index spot for the guard, or None if it cannot be read."""
+    from scanner.trade_engine import INDEX_SYMBOLS
+    sym = INDEX_SYMBOLS.get(underlying)
+    if kite is None or not sym:
+        return None
+    try:
+        return next(iter(kite.quote([sym]).values()), {}).get("last_price") or None
+    except Exception as e:
+        logger.warning(f"Spot quote failed for the approval guard: {e}")
+        return None
+
+
+def _dte(expiry: str) -> int | None:
+    from scanner.options_chain import today_ist
+    try:
+        return (date.fromisoformat(expiry) - today_ist()).days
+    except (TypeError, ValueError):
+        return None
 
 
 def age_sec(prop) -> float:
@@ -36,6 +57,21 @@ def approve(order_mgr, kite, pid: str, style: str = "limit", emotion: str = "cal
         return {"ok": False, "result": None,
                 "message": f"{pid} has expired ({ttl_sec / 60:.0f}-minute window). Nothing was placed."}
     if prop.status.value == "pending":
+        from scanner import order_rules as rules
+        dte = _dte(prop.expiry)
+        ref = prop.spot_at_entry
+        now_spot = _spot_now(kite, prop.underlying)
+        if now_spot is None:
+            return {"ok": False, "stale": False, "result": None,
+                    "message": f"{pid}: cannot read the {prop.underlying} spot to check the price. Nothing was placed."}
+        if rules.spot_blocked(ref, now_spot, dte):
+            moved = (now_spot - ref) / ref * 100 if ref else 0.0
+            order_mgr.refresh_proposal(pid, now_spot)
+            mins = rules.ttl_minutes(dte)
+            return {"ok": False, "stale": True, "result": None,
+                    "message": (f"{pid}: {prop.underlying} spot moved {moved:+.2f}% since the proposal "
+                                f"(limit {rules.spot_limit_pct(dte):.2f}%). Nothing was placed. "
+                                f"Fresh spot {now_spot:,.2f}. Confirm again within {mins} minutes.")}
         if style == "market":
             for leg in prop.legs:
                 leg.order_type = "MARKET"

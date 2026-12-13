@@ -122,7 +122,10 @@ _bot: _Bot | None = None
 _pending: deque = deque(maxlen=50)  # (time, text) of messages Telegram could not send
 _created: dict[str, float] = {}          # proposal_id -> time created
 _ttl: dict[str, int] = {}                # proposal_id -> approval window, if not PROPOSAL_TTL_SEC
-_last_engine: dict[str, float] = {}      # underlying -> last proposal time
+_engine_ran: set = set()                 # (underlying, date, slot) scans already run
+ENGINE_SLOTS = [(9, 25), (10, 30), (12, 0), (13, 30), (14, 30)]   # IST, trading days
+ENGINE_SLOT_MINUTES = 5                 # a slot's scan runs during its first 5 minutes
+OPEN_PROPOSAL_STATUSES = {"pending", "approved", "placing", "placed", "partial"}
 _sent_today: set[str] = set()            # one-off alerts per day
 _ctx = {"kite": None, "order_mgr": None, "risk": None, "journal": None}
 
@@ -169,14 +172,16 @@ def _positions_text() -> str:
     return "\n".join(lines)
 
 
-def _proposal_text(p: dict, reason: str) -> str:
+def _proposal_text(p: dict, reason: str, ttl_min: int = PROPOSAL_TTL_SEC // 60, dte: int | None = None) -> str:
+    from scanner import order_rules as rules
     legs = "\n".join(f"  {l['transaction_type']} {l['quantity']} {l['tradingsymbol']} @ {l['price']}"
                      for l in p.get("legs", []))
     max_loss = p.get("max_risk_inr", p.get("max_risk", 0)) or 0
     warn = f"\n⚠ {p['error']}" if p.get("error") else ""
     return (f"NEW PROPOSAL {p['proposal_id']} · {p['underlying']} {p.get('expiry', '')}\n"
             f"{legs}\nMax loss ₹{max_loss:,.0f}\n{reason}{warn}\n"
-            f"Tap Approve within {PROPOSAL_TTL_SEC // 60} minutes or it expires.")
+            f"Tap Approve within {ttl_min} minutes or it expires. "
+            f"Spot must stay within {rules.spot_limit_pct(dte):.2f}% of its level now.")
 
 
 TEST_TEXT = ("TEST PROPOSAL · no real order\n"
@@ -410,16 +415,67 @@ def _automation(key: str, default):
         return default
 
 
+def engine_slot_due(now: datetime) -> str | None:
+    """The scan slot (09:25, 10:30, 13:00, 14:30) whose first 5 minutes we are in, on a trading day."""
+    from scanner import trade_quality as tq
+    if not tq.is_trading_day(now.date()):
+        return None
+    m = now.hour * 60 + now.minute
+    for h, mi in ENGINE_SLOTS:
+        start = h * 60 + mi
+        if start <= m < start + ENGINE_SLOT_MINUTES:
+            return f"{h:02d}:{mi:02d}"
+    return None
+
+
+def open_exposure(order_mgr, name: str, new_wing: str | None = None) -> str | None:
+    """Why a new proposal for this underlying would duplicate open risk, or None.
+    Counts open or in-flight proposals and open journal trades for the underlying."""
+    today = now_ist().date().isoformat()
+    # Only today's proposals count: an old unapproved one has expired, and placed positions from earlier
+    # days are in the journal as open trades.
+    for p in (order_mgr.get_proposals() if order_mgr is not None else []):
+        if (p.get("underlying") == name and p.get("status") in OPEN_PROPOSAL_STATUSES
+                and str(p.get("timestamp", ""))[:10] == today):
+            if new_wing and _is_credit_spread(p, new_wing):
+                continue    # the opposite credit wing turns this spread into an Iron Condor
+            return f"proposal {p.get('proposal_id')} is {p.get('status')}"
+    journal = _ctx.get("journal")
+    if journal is not None:
+        for t in journal.get_open_trades():
+            if t.get("underlying") == name:
+                return f"open trade {t.get('id')} is still on"
+    return None
+
+
+def _is_credit_spread(p: dict, new_wing: str) -> bool:
+    """True if the existing proposal is a credit spread whose short leg is the opposite option type
+    to the new wing (CE vs PE), so adding it makes an Iron Condor."""
+    if p.get("strategy") != "credit_spread":
+        return False
+    kinds = {str(l.get("tradingsymbol", ""))[-2:] for l in p.get("legs", [])}
+    existing = "PE" if "PE" in kinds else ("CE" if "CE" in kinds else None)
+    return existing is not None and existing != new_wing
+
 def _engine_check(bot: _Bot) -> None:
     if not _automation("engine_proposals", True):
         return          # one source of proposals: the 9:30 picks (trading_plan.yaml automation)
+    slot = engine_slot_due(now_ist())
+    if slot is None:
+        return          # scans run only at 09:25, 10:30, 13:00 and 14:30 IST
     from scanner import trade_engine as te
     from scanner.pro_tools import _nearest_expiry
     kite, order_mgr, risk = _kite(), (_ctx["order_mgr"]() if callable(_ctx["order_mgr"]) else _ctx["order_mgr"]), _ctx["risk"]
     if kite is None or order_mgr is None or risk is None:
         return
     for name in UNDERLYINGS:
-        if time.time() - _last_engine.get(name, 0) < 1800:
+        key = (name, now_ist().date(), slot)
+        if key in _engine_ran:
+            continue
+        _engine_ran.add(key)
+        block = open_exposure(order_mgr, name)   # new_wing is set once the proposal's type is known
+        if block:
+            bot.send(f"{name} {slot} scan skipped: {block}. No new proposal.", silent=True)
             continue
         expiry = _nearest_expiry(kite, name)
         if not expiry:
@@ -432,7 +488,6 @@ def _engine_check(bot: _Bot) -> None:
             res = te.suggest(kite, order_mgr, risk, name, expiry, create=True, expiry_mode=True)
         else:
             res = te.suggest(kite, order_mgr, risk, name, expiry, create=True)
-        _last_engine[name] = time.time()
         prop = res.get("proposal")
         if not prop:
             continue
@@ -442,6 +497,9 @@ def _engine_check(bot: _Bot) -> None:
                      f"{(prop.get('error') or prop.get('status'))}")
             continue
         _created[pid] = time.time()
+        from scanner import order_rules as rules
+        ttl_min = rules.ttl_minutes(days)
+        _ttl[pid] = ttl_min * 60
         if res.get("expiry_mode"):
             buttons = [
                 [{"text": "Approve: long LIMIT, then short MARKET", "callback_data": f"approve:{pid}:mixed"}],
@@ -452,7 +510,7 @@ def _engine_check(bot: _Bot) -> None:
         else:
             buttons = [[{"text": "Approve (limit)", "callback_data": f"approve:{pid}:limit"},
                          {"text": "Reject", "callback_data": f"reject:{pid}"}]]
-        bot.send(_proposal_text(prop, res.get("reason", "")), buttons)
+        bot.send(_proposal_text(prop, res.get("reason", ""), ttl_min, days), buttons)
 
 
 def _run_picks(force: bool = False) -> None:
@@ -580,7 +638,7 @@ def _watch(bot: _Bot) -> None:
             if risk._lock_active() and f"{day}-lock" not in _sent_today:
                 _sent_today.add(f"{day}-lock")
                 bot.send("Daily loss lock engaged. New entries blocked for today. Exits still allowed.")
-            if _market_hours(now):
+            if _market_hours(now) or engine_slot_due(now):
                 # The hourly P&L/limit lines now ride on the hourly health message (connection_watch).
                 _engine_check(bot)
             # (The 9:00 morning brief is now part of the single pre-open message from connection_watch.)

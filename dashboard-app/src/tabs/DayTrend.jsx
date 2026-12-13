@@ -14,6 +14,7 @@ const PCR_HI = 1.1; // put/call OI ratio above this reads bullish (see Guide tab
 const PCR_LO = 0.9;
 const PCR_DELTA = 0.02; // a PCR change of this size or more between refreshes counts as a move
 const MAX_PAIN_PCT = 0.3; // spot this far from max pain counts as a pull toward it
+const PIN_BOOST = 2; // weight multiplier for spot vs max pain in the pinning window
 const BREADTH_LEAN = 0.25; // heavyweight OI breadth (-1 to +1) this far from zero votes
 const QUAD_LABEL = {
   long_buildup: 'Long buildup',
@@ -98,7 +99,7 @@ export default function DayTrend() {
   const [scanMsg, setScanMsg] = useState('');
 
   const load = useCallback(async () => {
-    const [glob, gfut, fiiBoard, nearest, oi, news, upcoming, snap, volEdge, breadthRes, ctxRes] = await Promise.allSettled([
+    const [glob, gfut, fiiBoard, nearest, oi, news, upcoming, snap, volEdge, breadthRes, ctxRes, expiryRes, catRes] = await Promise.allSettled([
       api('/api/market/global'),
       api('/api/market/global-futures'),
       api('/api/fii-dii'),
@@ -110,6 +111,8 @@ export default function DayTrend() {
       api('/api/volatility/edge'),
       api('/api/breadth/latest'),
       api('/api/market/option-context'),
+      api('/api/expiry/status'),
+      api('/api/catalysts/flag'),
     ]);
     const val = (r) => (r.status === 'fulfilled' ? r.value : null);
     const breadth = val(breadthRes)?.latest || null;
@@ -147,6 +150,9 @@ export default function DayTrend() {
     // Live PCR is the chain when Kite is on, else today's stored reading. Before the open, the previous close
     // is shown for reference and does not vote.
     const ctx = val(ctxRes);
+    const expiryStatus = val(expiryRes);
+    const niftyExp = expiryStatus?.expiries?.find((e) => e.underlying === 'NIFTY');
+    const pinBoost = niftyExp?.pinning ? PIN_BOOST : 1;
     const pcr = isNum(chain?.pcr) ? chain.pcr : isNum(ctx?.live?.pcr) ? ctx.live.pcr : null;
     const pcrClose = isNum(ctx?.prev_close?.pcr) ? ctx.prev_close.pcr : null;
     const pcrDelta = isNum(ctx?.delta_15m) ? ctx.delta_15m : null;
@@ -239,7 +245,11 @@ export default function DayTrend() {
         vote: oiCombined.length ? avg(oiCombined) : null,
         action: 'scan',
       },
-    ].map((f) => ({ ...f, weight: regime.weights[f.key] ?? 0 }));
+    ].map((f) => ({
+      ...f,
+      // 0 and 1 DTE after 12:30 IST: the pinning window. Spot vs max pain gets double weight.
+      weight: (regime.weights[f.key] ?? 0) * (f.key === 'maxpain' ? pinBoost : 1),
+    }));
 
     setState({
       factors: list,
@@ -252,6 +262,9 @@ export default function DayTrend() {
       vol: val(volEdge),
       breadth,
       prevClose: ctx?.prev_close || null,
+      expiry: expiryStatus,
+      pinBoost,
+      catalyst: val(catRes),
     });
 
     // Record this read on the server, so trades logged later can copy the read in effect at their entry.
@@ -297,7 +310,7 @@ export default function DayTrend() {
 
   if (!state) return <Panel><div className="muted">Loading the day's inputs...</div></Panel>;
 
-  const { factors, regime, context, vol, breadth, prevClose } = state;
+  const { factors, regime, context, vol, breadth, prevClose, expiry, pinBoost, catalyst } = state;
   const bias = biasOf(factors);
   const active = factors.filter((f) => f.weight > 0).length;
   const score = bias.score;
@@ -307,6 +320,44 @@ export default function DayTrend() {
 
   return (
     <div className="stack">
+      {catalyst?.high_event_risk && (
+        <Panel title="Event risk">
+          <div>
+            <span className="badge red">HIGH EVENT RISK · IV CRUSH / GAP WARNING</span>
+          </div>
+          <div className="muted tiny">
+            {catalyst.events.map((e) => `${e.kind}: ${e.title} in ${e.hours_away}h`).join(' · ')}
+          </div>
+        </Panel>
+      )}
+
+      <Panel title="Expiry">
+        <div className="metric-grid four">
+          {(expiry?.expiries || []).map((e) => (
+            <Metric
+              key={e.underlying}
+              label={`${e.underlying} DTE`}
+              value={e.dte === null ? '--' : e.dte === 0 ? '0 · expiry day' : `${e.dte}`}
+              sub={
+                e.expiry
+                  ? `${fmtDate(e.expiry)}${e.pinning ? ' · pinning window' : ''}`
+                  : 'needs Kite login'
+              }
+            />
+          ))}
+        </div>
+        {expiry?.alert?.active && (
+          <div className="red-text">
+            Gamma / expiry alert: {expiry.alert.reasons.join('; ')}.
+          </div>
+        )}
+        {pinBoost > 1 && (
+          <div className="muted tiny">
+            Pinning window: spot vs max pain is weighted {pinBoost}× for 0 and 1 DTE after 12:30 IST.
+          </div>
+        )}
+      </Panel>
+
       <Panel title="Volatility edge">
         <div className="metric-grid four">
           <Metric label="IV (India VIX)" value={isNum(vol?.iv) ? vol.iv.toFixed(2) : '--'} sub="30-day implied" />

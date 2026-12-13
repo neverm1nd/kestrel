@@ -12,12 +12,21 @@ const BIAS_CONFLICT = 0.25; // a proposal against a bias this strong gets a warn
 // proposed direction runs against the composite bias.
 function RegimeBanner({ check }) {
   const [snap, setSnap] = useState(undefined); // undefined = loading, null = none recorded
+  const [alert, setAlert] = useState(null); // gamma / expiry alert
+  const [event, setEvent] = useState(null); // Tier-1 macro event risk
   useEffect(() => {
     let alive = true;
-    const pull = () =>
+    const pull = () => {
+      api('/api/catalysts/flag')
+        .then((d) => alive && setEvent(d || null))
+        .catch(() => {});
       api('/api/daytrend/latest')
         .then((d) => alive && setSnap(d?.latest || null))
         .catch(() => {});
+      api('/api/expiry/status')
+        .then((d) => alive && setAlert(d?.alert || null))
+        .catch(() => {});
+    };
     pull();
     const id = setInterval(pull, 30000);
     return () => {
@@ -77,6 +86,119 @@ function RegimeBanner({ check }) {
           Check before approving.
         </div>
       )}
+      {event?.high_event_risk && (
+        <div>
+          <span className="badge red">HIGH EVENT RISK · IV CRUSH / GAP WARNING</span>{' '}
+          <span className="muted tiny">
+            {event.events.map((e) => `${e.kind} in ${e.hours_away}h`).join(' · ')}
+          </span>
+          <div className="red-text">
+            Macro event within 24 hours. Switch naked short strangles to defined-risk iron condors, or cut lot size
+            by 50%.
+          </div>
+        </div>
+      )}
+      {alert?.active && (
+        <div className="red-text">
+          Gamma / expiry alert: {alert.reasons.join('; ')}. Pinning and wall breaks raise risk near expiry.
+        </div>
+      )}
+    </section>
+  );
+}
+
+// Volatility-adjusted lot size: risk budget over the 1-SD move, halved on VIX above 16 or NO-TRADE / CHOP.
+// Advisory only. Capital defaults to the account's available margin, so check it.
+function VolSizer() {
+  const [capital, setCapital] = useState('');
+  const [risk, setRisk] = useState('1');
+  const [lot, setLot] = useState('75');
+  const [res, setRes] = useState(null);
+  const [err, setErr] = useState('');
+
+  useEffect(() => {
+    api('/api/account')
+      .then((d) => d?.account_value && setCapital(String(Math.round(d.account_value))))
+      .catch(() => {});
+  }, []);
+
+  async function calc() {
+    setErr('');
+    try {
+      const [vol, latest] = await Promise.all([api('/api/volatility/edge'), api('/api/daytrend/latest')]);
+      const q = new URLSearchParams({ capital, risk_pct: risk, lot_size: lot });
+      const em = vol?.straddle?.expected_move;
+      q.set('expected_move', em ?? 0);
+      if (typeof vol?.iv === 'number') q.set('vix', vol.iv);
+      const tag = latest?.latest?.strategy_tag;
+      if (tag) q.set('regime_tag', tag);
+      const r = await api(`/api/risk/vol-size?${q}`);
+      setRes({ ...r, tag, vix: vol?.iv });
+    } catch (e) {
+      setRes(null);
+      setErr(e.message);
+    }
+  }
+
+  return (
+    <section className="panel">
+      <header className="panel-header">
+        <span className="panel-title">Volatility-adjusted size</span>
+      </header>
+      <div className="panel-body">
+        <label className="field">
+          <span className="field-label">Capital (₹)</span>
+          <input type="number" className="input wide" value={capital} onChange={(e) => setCapital(e.target.value)} />
+        </label>
+        <label className="field">
+          <span className="field-label">Risk per trade (%)</span>
+          <select className="input wide" value={risk} onChange={(e) => setRisk(e.target.value)}>
+            <option value="1">1%</option>
+            <option value="2">2%</option>
+          </select>
+        </label>
+        <label className="field">
+          <span className="field-label">Lot size (check NSE)</span>
+          <input type="number" className="input wide" value={lot} onChange={(e) => setLot(e.target.value)} />
+        </label>
+        <button type="button" className="btn primary" onClick={calc}>Calculate</button>
+        {err && <div className="red-text">{err}</div>}
+        {res && !res.error && (
+          <>
+            <div className="metric-row">
+              <div className="metric">
+                <div className="metric-label">Lots</div>
+                <div className="metric-value amber">{res.lots}</div>
+              </div>
+              <div className="metric">
+                <div className="metric-label">Before scaling</div>
+                <div className="metric-value">{res.base_lots}</div>
+              </div>
+              <div className="metric">
+                <div className="metric-label">Risk budget</div>
+                <div className="metric-value">{formatINR(res.risk_budget)}</div>
+              </div>
+              <div className="metric">
+                <div className="metric-label">1-SD risk / lot</div>
+                <div className="metric-value">{formatINR(res.risk_per_lot)}</div>
+              </div>
+            </div>
+            <div className="muted tiny">
+              1-SD move ±{res.expected_move} pts · VIX {typeof res.vix === 'number' ? res.vix.toFixed(2) : '--'} ·
+              regime {res.tag || 'not recorded'}
+            </div>
+            {res.lots === 0 && (
+              <div className="red-text">
+                One lot's 1-SD risk is above the budget. Raise capital or the risk %, or skip the trade.
+              </div>
+            )}
+            {(res.notes || []).map((n) => (
+              <div key={n} className="amber tiny">{n}</div>
+            ))}
+          </>
+        )}
+        {res?.error && <div className="red-text">{res.error}</div>}
+      </div>
     </section>
   );
 }
@@ -236,6 +358,8 @@ export default function Proposals() {
             )}
           </div>
         </section>
+
+        <VolSizer />
 
         <section className="panel">
           <header className="panel-header">

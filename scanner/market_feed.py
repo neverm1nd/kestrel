@@ -284,6 +284,9 @@ def _parse_pubdate(s: str) -> float:
         return 0.0
 
 
+from scanner.catalysts import tag_headline  # noqa: E402
+
+
 def fetch_news() -> list[dict]:
     if _news_cache["data"] is not None and time.time() - _news_cache["ts"] < 300:
         return _news_cache["data"]
@@ -305,6 +308,7 @@ def fetch_news() -> list[dict]:
         if not is_relevant(text):
             continue
         item["impact"] = classify_impact(text)
+        item.update(tag_headline(text))
         item["ts"] = _parse_pubdate(item["pubDate"])
         items.append(item)
     items.sort(key=lambda x: x["ts"], reverse=True)

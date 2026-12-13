@@ -158,6 +158,14 @@ export default function Markets() {
           </button>
         ))}
       >
+        {items.length > 0 && (
+          <div className="muted tiny">
+            Headlines: {items.filter((i) => i.sentiment === 'Bullish').length} bullish ·{' '}
+            {items.filter((i) => i.sentiment === 'Bearish').length} bearish ·{' '}
+            {items.filter((i) => i.sentiment === 'Neutral').length} neutral. Sentiment is a keyword read of each
+            headline, not a forecast.
+          </div>
+        )}
         <div className="news-list">
           {items.length ? (
             items.map((i, idx) => (
@@ -170,6 +178,14 @@ export default function Markets() {
                       timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit',
                     }) : ''}
                   </div>
+                  {i.sentiment && (
+                    <div className="tiny">
+                      <span className={i.sentiment === 'Bullish' ? 'green-text' : i.sentiment === 'Bearish' ? 'red-text' : 'dim'}>
+                        {i.sentiment}
+                      </span>
+                      <span className="dim"> · {i.sectors?.length ? i.sectors.join(', ') : 'no sector match'}</span>
+                    </div>
+                  )}
                 </div>
               </div>
             ))

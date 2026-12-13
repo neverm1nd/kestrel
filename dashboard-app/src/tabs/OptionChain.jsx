@@ -15,6 +15,15 @@ const REFRESH_MS = 30000;
 const fmtN = (n) => (n === null || n === undefined ? '—' : Number(n).toLocaleString('en-IN'));
 const fmtPct = (n, plus = true) =>
   n === null || n === undefined ? '—' : (plus && n > 0 ? '+' : '') + n + '%';
+// Strike guidance by days to expiry. Information only: the trade engine still picks its own strikes.
+const dteGuide = (d) =>
+  d === null || d === undefined
+    ? ''
+    : d <= 1
+      ? `${d}-DTE guide: wider wings, lower delta (about 5 to 10), gamma and theta move fast`
+      : d <= 3
+        ? `${d}-DTE guide: moderate wings, delta about 10 to 15`
+        : `${d}-DTE guide: standard wings, delta about 15 to 20`;
 const changeTone = (v) => (v === null || v === undefined ? 'dim' : v >= 0 ? 'up' : 'down');
 
 export default function OptionChain() {
@@ -112,6 +121,7 @@ export default function OptionChain() {
             <span>
               Expiry {fmtDate(chain.expiry)} · {chain.days_left} day{chain.days_left === 1 ? '' : 's'} left · ATM {fmtN(chain.atm)}
             </span>
+            <span className="muted tiny">{dteGuide(chain.days_left)}</span>
           </>
         ) : (
           head

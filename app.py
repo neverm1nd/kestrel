@@ -150,6 +150,34 @@ async def _volatility_capture_loop() -> None:
         await asyncio.sleep(30)
 
 
+async def _post_market_loop() -> None:
+    """At 15:45 IST on trading days, once per day: fetch the FII/DII and F&O participant data, sync closed
+    Kite positions into the journal, and save the day's last Day Trend snapshot. Reads and records only."""
+    from core import daytrend_store as dts
+    from core import journal_sync
+    from scanner import fii_dii as fd
+    from scanner import trade_quality as tq
+    from scanner.options_chain import now_ist
+    last_day = None
+    while True:
+        try:
+            n = now_ist()
+            mins = n.hour * 60 + n.minute
+            if last_day != n.date() and tq.is_trading_day(n.date()) and 945 <= mins <= 960:
+                day = n.strftime("%Y-%m-%d")
+                fii = await asyncio.to_thread(fd.sync_all)
+                closed = []
+                if kite_auth and kite_auth.is_authenticated:
+                    closed = await asyncio.to_thread(journal_sync.sync, kite_auth.get_kite(), journal, n)
+                eod = await asyncio.to_thread(dts.save_eod, day)
+                last_day = n.date()
+                logger.info(f"15:45 post-market: FII/DII sync {fii.get('fo_fetched', '?')} F&O days, "
+                            f"{len(closed)} trade(s) closed, EOD snapshot {'saved' if eod else 'not available'}")
+        except Exception as e:
+            logger.warning(f"Post-market job failed: {e}")
+        await asyncio.sleep(60)
+
+
 async def _market_history_loop() -> None:
     """Every 5 minutes from 09:15 to 15:30 IST on trading days, store NIFTY's PCR and ATM IV (with max pain and
     OI walls). The 15:30 reading is also kept as the closing levels. Reads quotes only."""
@@ -236,6 +264,7 @@ async def lifespan(app: FastAPI):
     vol_task = asyncio.create_task(_volatility_capture_loop())
     breadth_task = asyncio.create_task(_breadth_scan_loop())
     history_task = asyncio.create_task(_market_history_loop())
+    postmarket_task = asyncio.create_task(_post_market_loop())
     try:
         from scanner import telegram_ops as tg
         tg.configure(lambda: kite_auth.get_kite() if kite_auth and kite_auth.is_authenticated else None,
@@ -256,6 +285,7 @@ async def lifespan(app: FastAPI):
     vol_task.cancel()
     breadth_task.cancel()
     history_task.cancel()
+    postmarket_task.cancel()
     startup_task.cancel()
     # Stop background tasks on shutdown
     if position_monitor and position_monitor.is_running:
@@ -1579,6 +1609,27 @@ async def option_context(underlying: str = "NIFTY"):
     return await asyncio.to_thread(ms.context, underlying.upper(), now_ist())
 
 
+@app.get("/api/risk/vol-size")
+async def vol_size(capital: float, risk_pct: float = 1.0, lot_size: int = 75, expected_move: float = 0,
+                   vix: float | None = None, regime_tag: str | None = None):
+    """Volatility-adjusted lot size. Advisory only: it places nothing."""
+    from scanner.position_sizer import vol_size as size
+    return await asyncio.to_thread(size, capital, risk_pct, lot_size, expected_move, vix, regime_tag)
+
+
+@app.get("/api/expiry/status")
+async def expiry_status():
+    """Nearest expiry and days to expiry for NIFTY, BANKNIFTY and SENSEX, plus the NIFTY gamma / expiry alert.
+    DTE needs Kite logged in. The alert uses the latest stored NIFTY reading."""
+    from core import market_store as ms
+    from scanner import expiry_watch as ew
+    from scanner.options_chain import now_ist
+    kite = kite_auth.get_kite() if kite_auth and kite_auth.is_authenticated else None
+    expiries = await asyncio.to_thread(ew.dte_status, kite)
+    ctx = await asyncio.to_thread(ms.context, ew.ALERT_UNDERLYING, now_ist())
+    return {"expiries": expiries, "alert": ew.gamma_alert(ctx.get("live"))}
+
+
 @app.get("/api/volatility/edge")
 async def volatility_edge():
     """IV (India VIX) against 30-day NIFTY realised vol, IV percentile, and today's 1-SD straddle range."""
@@ -1900,6 +1951,16 @@ async def market_news():
 async def market_upcoming():
     from scanner import market_feed as mf
     return await asyncio.to_thread(mf.fetch_upcoming)
+
+
+@app.get("/api/catalysts/flag")
+async def catalyst_flag():
+    """HIGH EVENT RISK when a Tier-1 macro event (RBI MPC, FOMC, CPI, Budget) starts within 24 hours."""
+    from scanner import market_feed as mf
+    from scanner import catalysts as cat
+    from scanner.options_chain import now_ist
+    events = await asyncio.to_thread(mf.fetch_upcoming)
+    return cat.flag(events, now_ist())
 
 
 @app.post("/api/ai/reset")

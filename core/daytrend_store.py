@@ -72,3 +72,14 @@ def at(ts: str | None) -> str:
         if t <= when:
             best = r
     return json.dumps(best) if best else ""
+
+
+def save_eod(day: str) -> dict | None:
+    """Copy the day's last Day Trend snapshot to eod_<day>.json. Returns it, or None if none was recorded."""
+    recs = _read(day)
+    if not recs:
+        return None
+    DIR.mkdir(parents=True, exist_ok=True)
+    rec = {**recs[-1], "eod_saved_at": _now().isoformat(timespec="seconds")}
+    (DIR / f"eod_{day}.json").write_text(json.dumps(rec, indent=1), encoding="utf-8")
+    return rec

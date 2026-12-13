@@ -150,6 +150,27 @@ async def _volatility_capture_loop() -> None:
         await asyncio.sleep(30)
 
 
+async def _breadth_scan_loop() -> None:
+    """Index heavyweight OI breadth at 09:20, 10:15, 11:30, 13:30 and 14:45 IST on trading days.
+    Reads quotes only."""
+    from scanner import breadth as br
+    from scanner.options_chain import now_ist
+    done = set()  # (date, slot) already scanned in this run
+    while True:
+        try:
+            n = now_ist()
+            slot = br.slot_due(n)
+            if slot and (n.date(), slot) not in done and kite_auth and kite_auth.is_authenticated:
+                kite = kite_auth.get_kite()
+                res = await asyncio.to_thread(br.scan, kite, slot)
+                br.save(res)
+                done.add((n.date(), slot))
+                logger.info(f"Breadth scan {slot}: breadth {res['breadth']} from {res['names_with_data']} names")
+        except Exception as e:
+            logger.warning(f"Breadth scan failed: {e}")
+        await asyncio.sleep(30)
+
+
 async def _iv_record_loop() -> None:
     """Record each index's nearest-expiry ATM IV once per trading day, between 15:15 and 15:29 IST,
     so IV percentile builds its own history. Reads quotes only."""
@@ -181,6 +202,7 @@ async def lifespan(app: FastAPI):
     connect_task = asyncio.create_task(_auto_connect_loop())
     iv_task = asyncio.create_task(_iv_record_loop())
     vol_task = asyncio.create_task(_volatility_capture_loop())
+    breadth_task = asyncio.create_task(_breadth_scan_loop())
     try:
         from scanner import telegram_ops as tg
         tg.configure(lambda: kite_auth.get_kite() if kite_auth and kite_auth.is_authenticated else None,
@@ -199,6 +221,7 @@ async def lifespan(app: FastAPI):
     connect_task.cancel()
     iv_task.cancel()
     vol_task.cancel()
+    breadth_task.cancel()
     startup_task.cancel()
     # Stop background tasks on shutdown
     if position_monitor and position_monitor.is_running:
@@ -1474,6 +1497,23 @@ async def fii_dii_sync():
     except Exception as e:
         logger.warning(f"Straddle capture on sync failed: {e}")
     return {"sync": result, **fd.board()}
+
+
+@app.get("/api/breadth/latest")
+async def breadth_latest():
+    """Latest index heavyweight OI breadth scan today (None if none yet)."""
+    from scanner import breadth as br
+    return {"latest": await asyncio.to_thread(br.latest)}
+
+
+@app.post("/api/breadth/scan")
+async def breadth_scan_now():
+    """Run a breadth scan now (manual trigger). Reads quotes only."""
+    from scanner import breadth as br
+    kite = _require_kite()
+    res = await asyncio.to_thread(br.scan, kite, "manual")
+    await asyncio.to_thread(br.save, res)
+    return {"latest": res}
 
 
 @app.get("/api/volatility/edge")

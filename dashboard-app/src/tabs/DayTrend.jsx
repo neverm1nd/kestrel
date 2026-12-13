@@ -14,6 +14,14 @@ const PCR_HI = 1.1; // put/call OI ratio above this reads bullish (see Guide tab
 const PCR_LO = 0.9;
 const PCR_DELTA = 0.02; // a PCR change of this size or more between refreshes counts as a move
 const MAX_PAIN_PCT = 0.3; // spot this far from max pain counts as a pull toward it
+const BREADTH_LEAN = 0.25; // heavyweight OI breadth (-1 to +1) this far from zero votes
+const QUAD_LABEL = {
+  long_buildup: 'Long buildup',
+  short_buildup: 'Short buildup',
+  short_covering: 'Short covering',
+  long_unwinding: 'Long unwinding',
+  flat: 'Flat',
+};
 const VIX_LOW = 13; // below this: range / mean-reversion
 const VIX_HIGH = 16; // above this: trending / momentum
 
@@ -78,10 +86,12 @@ function biasOf(factors) {
 export default function DayTrend() {
   const [state, setState] = useState(null); // { factors, regime, context }
   const [refreshed, setRefreshed] = useState('');
+  const [scanning, setScanning] = useState(false);
+  const [scanMsg, setScanMsg] = useState('');
   const prevPcr = useRef(null); // last PCR reading, kept in the browser to measure its change
 
   const load = useCallback(async () => {
-    const [glob, gfut, fiiBoard, nearest, oi, news, upcoming, snap, volEdge] = await Promise.allSettled([
+    const [glob, gfut, fiiBoard, nearest, oi, news, upcoming, snap, volEdge, breadthRes] = await Promise.allSettled([
       api('/api/market/global'),
       api('/api/market/global-futures'),
       api('/api/fii-dii'),
@@ -91,8 +101,12 @@ export default function DayTrend() {
       api('/api/market/upcoming'),
       api('/api/live/snapshot'),
       api('/api/volatility/edge'),
+      api('/api/breadth/latest'),
     ]);
     const val = (r) => (r.status === 'fulfilled' ? r.value : null);
+    const breadth = val(breadthRes)?.latest || null;
+    const brScore = isNum(breadth?.breadth) ? breadth.breadth : null;
+    const brVote = brScore === null ? null : brScore >= BREADTH_LEAN ? 1 : brScore <= -BREADTH_LEAN ? -1 : 0;
 
     // Option chain needs the nearest expiry first.
     let chain = null;
@@ -132,6 +146,16 @@ export default function DayTrend() {
     const longB = outl.filter((r) => r.signal === 'long_buildup').length;
     const shortB = outl.filter((r) => r.signal === 'short_buildup').length;
     const oiVotes = longB + shortB;
+    const oiVote =
+      oiRows.length === 0
+        ? null
+        : oiVotes < 3
+          ? 0
+          : Math.max(longB, shortB) / oiVotes >= 0.6
+            ? longB > shortB ? 1 : -1
+            : 0;
+    // Factor 7 combines the outlier vote with the heavyweight breadth vote.
+    const oiCombined = [oiVote, brVote].filter((v) => v !== null);
 
     const list = [
       {
@@ -181,17 +205,15 @@ export default function DayTrend() {
       },
       {
         key: 'oi',
-        name: 'OI outliers (price and OI both moving)',
-        reading: oiRows.length ? `${longB} long · ${shortB} short buildup outliers` : 'not scanned yet',
-        // Needs at least 3 outliers, and 60% of them must agree.
-        vote:
-          oiRows.length === 0
-            ? null
-            : oiVotes < 3
-              ? 0
-              : Math.max(longB, shortB) / oiVotes >= 0.6
-                ? longB > shortB ? 1 : -1
-                : 0,
+        name: 'OI outliers + heavyweight breadth',
+        reading:
+          (oiRows.length ? `${longB} long · ${shortB} short outliers` : 'outliers not scanned yet') +
+          (brScore === null
+            ? ' · heavyweights not scanned yet'
+            : ` · heavyweights ${signed(brScore, 2)}`),
+        // Outliers need at least 3, and 60% must agree. Breadth needs 6 of the 10 heavyweights.
+        vote: oiCombined.length ? avg(oiCombined) : null,
+        action: 'scan',
       },
     ].map((f) => ({ ...f, weight: regime.weights[f.key] ?? 0 }));
 
@@ -204,6 +226,7 @@ export default function DayTrend() {
         events: rowsOf(val(upcoming)).length,
       },
       vol: val(volEdge),
+      breadth,
     });
     setRefreshed(new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' }) + ' IST');
   }, []);
@@ -214,9 +237,23 @@ export default function DayTrend() {
     return () => clearInterval(id);
   }, [load]);
 
+  const scanNow = async () => {
+    setScanning(true);
+    setScanMsg('');
+    try {
+      await api('/api/breadth/scan', { method: 'POST' });
+      setScanMsg('Scan done');
+    } catch (e) {
+      setScanMsg('Scan failed: ' + e.message);
+    } finally {
+      setScanning(false);
+      load();
+    }
+  };
+
   if (!state) return <Panel><div className="muted">Loading the day's inputs...</div></Panel>;
 
-  const { factors, regime, context, vol } = state;
+  const { factors, regime, context, vol, breadth } = state;
   const bias = biasOf(factors);
   const active = factors.filter((f) => f.weight > 0).length;
   const score = bias.score;
@@ -325,12 +362,70 @@ export default function DayTrend() {
               <tr key={f.key}>
                 <td className="strong">{f.name}</td>
                 <td className={f.weight > 0 ? '' : 'dim'}>{f.weight}%</td>
-                <td className="muted">{f.reading}</td>
+                <td className="muted">
+                  {f.reading}
+                  {f.action === 'scan' && (
+                    <>
+                      {' '}
+                      <button type="button" className="btn small" onClick={scanNow} disabled={scanning}>
+                        {scanning ? 'Scanning...' : 'Scan now'}
+                      </button>
+                      {scanMsg && <span className="tiny"> {scanMsg}</span>}
+                    </>
+                  )}
+                </td>
                 <td className={voteTone(f.vote)}>{voteLabel(f.vote)}</td>
               </tr>
             ))}
           </tbody>
         </table>
+      </Panel>
+
+      <Panel
+        title="Index heavyweights: OI breadth"
+        actions={
+          <span className="muted tiny">
+            {breadth
+              ? `${breadth.source} scan ${breadth.captured_at?.slice(11, 16) || ''}`
+              : 'no scan yet today'}
+          </span>
+        }
+      >
+        {breadth ? (
+          <>
+            <div className="muted tiny">
+              Breadth {isNum(breadth.breadth) ? signed(breadth.breadth, 2) : '--'} from {breadth.names_with_data} of 10 heavyweights.
+              Quadrants use price against the previous close and OI against the last saved session.
+            </div>
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Weight</th>
+                  <th>Price</th>
+                  <th>OI</th>
+                  <th>Quadrant</th>
+                </tr>
+              </thead>
+              <tbody>
+                {breadth.rows.map((r) => (
+                  <tr key={r.symbol}>
+                    <td className="strong">{r.symbol}</td>
+                    <td className="muted">{r.weight ? `${r.weight}%` : 'index'}</td>
+                    <td className="muted">{pctText(r.price_pct)}</td>
+                    <td className="muted">{pctText(r.oi_pct)}</td>
+                    <td className={r.quadrant ? voteTone(r.score) : 'dim'}>{r.quadrant ? QUAD_LABEL[r.quadrant] : 'no data'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </>
+        ) : (
+          <div className="muted">
+            No heavyweight scan yet today. Scans run at 09:20, 10:15, 11:30, 13:30 and 14:45 IST on trading
+            days, or use Scan now in the OI row.
+          </div>
+        )}
       </Panel>
 
       <div className="fine-print">

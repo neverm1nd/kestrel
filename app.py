@@ -150,6 +150,38 @@ async def _volatility_capture_loop() -> None:
         await asyncio.sleep(30)
 
 
+async def _market_history_loop() -> None:
+    """Every 5 minutes from 09:15 to 15:30 IST on trading days, store NIFTY's PCR and ATM IV (with max pain and
+    OI walls). The 15:30 reading is also kept as the closing levels. Reads quotes only."""
+    from core import market_store as ms
+    from scanner import volatility_edge as ve
+    from scanner import trade_quality as tq
+    from scanner.options_chain import build_chain, now_ist
+    from scanner.pro_tools import _nearest_expiry
+    done = set()
+    while True:
+        try:
+            n = now_ist()
+            mins = n.hour * 60 + n.minute
+            if (tq.is_trading_day(n.date()) and 555 <= mins <= 930 and mins % 5 == 0
+                    and (n.date(), mins) not in done and kite_auth and kite_auth.is_authenticated):
+                kite = kite_auth.get_kite()
+                exp = await asyncio.to_thread(_nearest_expiry, kite, "NIFTY")
+                if exp:
+                    chain = await asyncio.to_thread(build_chain, kite, "NIFTY", exp, 12)
+                    walls = ve.snapshot_from_chain(chain, "5min") or {}
+                    ts = n.isoformat(timespec="seconds")
+                    day = n.strftime("%Y-%m-%d")
+                    await asyncio.to_thread(ms.record, "NIFTY", ts, day, chain, walls)
+                    if mins == 930:
+                        await asyncio.to_thread(ms.record_close, "NIFTY", day, chain, walls, ts)
+                    done.add((n.date(), mins))
+                    logger.info(f"Market history saved {ts}: PCR {chain.get('pcr')}")
+        except Exception as e:
+            logger.warning(f"Market history capture failed: {e}")
+        await asyncio.sleep(30)
+
+
 async def _breadth_scan_loop() -> None:
     """Index heavyweight OI breadth at 09:20, 10:15, 11:30, 13:30 and 14:45 IST on trading days.
     Reads quotes only."""
@@ -203,6 +235,7 @@ async def lifespan(app: FastAPI):
     iv_task = asyncio.create_task(_iv_record_loop())
     vol_task = asyncio.create_task(_volatility_capture_loop())
     breadth_task = asyncio.create_task(_breadth_scan_loop())
+    history_task = asyncio.create_task(_market_history_loop())
     try:
         from scanner import telegram_ops as tg
         tg.configure(lambda: kite_auth.get_kite() if kite_auth and kite_auth.is_authenticated else None,
@@ -222,6 +255,7 @@ async def lifespan(app: FastAPI):
     iv_task.cancel()
     vol_task.cancel()
     breadth_task.cancel()
+    history_task.cancel()
     startup_task.cancel()
     # Stop background tasks on shutdown
     if position_monitor and position_monitor.is_running:
@@ -1534,6 +1568,15 @@ async def daytrend_latest():
 async def journal_attribution():
     """Closed trades with a Day Trend snapshot, grouped by bias bucket and factor vote."""
     return await asyncio.to_thread(journal.attribution)
+
+
+@app.get("/api/market/option-context")
+async def option_context(underlying: str = "NIFTY"):
+    """Stored PCR with 15-minute and 1-hour change, and the previous close's option chain levels.
+    Works before Kite login, because it reads the database only."""
+    from core import market_store as ms
+    from scanner.options_chain import now_ist
+    return await asyncio.to_thread(ms.context, underlying.upper(), now_ist())
 
 
 @app.get("/api/volatility/edge")

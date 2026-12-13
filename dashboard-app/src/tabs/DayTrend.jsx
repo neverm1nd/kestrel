@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { Panel, Metric } from '../components/ui.jsx';
 import { isOutlier } from './OIScanner.jsx';
@@ -73,14 +73,22 @@ function regimeOf(vix) {
   return { key: 'high', ...REGIMES.high };
 }
 
+// Weighted average over the factors that have a reading. Missing factors (n/a, e.g. the option chain
+// before Kite login) drop out and the rest are re-normalised, so the score still calculates.
+// coverage is the share of the regime's weight that has data.
 function biasOf(factors) {
-  const used = factors.filter((f) => f.vote !== null && f.weight > 0);
-  if (used.length < 3) return { label: 'NOT ENOUGH DATA', tone: 'dim', score: null, used: used.length };
+  const active = factors.filter((f) => f.weight > 0);
+  const used = active.filter((f) => f.vote !== null);
+  const totalW = active.reduce((s, f) => s + f.weight, 0);
+  if (used.length === 0) {
+    return { label: 'NO DATA', tone: 'dim', score: null, used: 0, coverage: 0 };
+  }
   const wsum = used.reduce((s, f) => s + f.weight, 0);
+  const coverage = totalW ? Math.round((wsum / totalW) * 100) : 0;
   const score = used.reduce((s, f) => s + f.weight * f.vote, 0) / wsum;
-  if (score >= LEAN) return { label: 'BULLISH LEAN', tone: 'up', score, used: used.length };
-  if (score <= -LEAN) return { label: 'BEARISH LEAN', tone: 'down', score, used: used.length };
-  return { label: 'MIXED / NEUTRAL', tone: 'neutral', score, used: used.length };
+  if (score >= LEAN) return { label: 'BULLISH LEAN', tone: 'up', score, used: used.length, coverage };
+  if (score <= -LEAN) return { label: 'BEARISH LEAN', tone: 'down', score, used: used.length, coverage };
+  return { label: 'MIXED / NEUTRAL', tone: 'neutral', score, used: used.length, coverage };
 }
 
 export default function DayTrend() {
@@ -88,10 +96,9 @@ export default function DayTrend() {
   const [refreshed, setRefreshed] = useState('');
   const [scanning, setScanning] = useState(false);
   const [scanMsg, setScanMsg] = useState('');
-  const prevPcr = useRef(null); // last PCR reading, kept in the browser to measure its change
 
   const load = useCallback(async () => {
-    const [glob, gfut, fiiBoard, nearest, oi, news, upcoming, snap, volEdge, breadthRes] = await Promise.allSettled([
+    const [glob, gfut, fiiBoard, nearest, oi, news, upcoming, snap, volEdge, breadthRes, ctxRes] = await Promise.allSettled([
       api('/api/market/global'),
       api('/api/market/global-futures'),
       api('/api/fii-dii'),
@@ -102,6 +109,7 @@ export default function DayTrend() {
       api('/api/live/snapshot'),
       api('/api/volatility/edge'),
       api('/api/breadth/latest'),
+      api('/api/market/option-context'),
     ]);
     const val = (r) => (r.status === 'fulfilled' ? r.value : null);
     const breadth = val(breadthRes)?.latest || null;
@@ -119,8 +127,12 @@ export default function DayTrend() {
       }
     }
 
-    const vix = val(snap)?.india_vix;
-    const regime = regimeOf(isNum(vix) ? vix : null);
+    // Live India VIX from the snapshot. A zero means no live quote, so fall back to the VIX close
+    // that the Volatility edge card uses. Zero must never reach the regime classifier.
+    const liveVix = val(snap)?.india_vix;
+    const volIv = val(volEdge)?.iv;
+    const vix = isNum(liveVix) && liveVix > 0 ? liveVix : isNum(volIv) && volIv > 0 ? volIv : null;
+    const regime = regimeOf(vix);
 
     const board = val(fiiBoard);
     const a = board?.analytics;
@@ -131,9 +143,14 @@ export default function DayTrend() {
     const futNet = fo?.days ? fo.fut_net : null;
     const futChg5 = fo?.days && isNum(fo.fut_change_5d) ? fo.fut_change_5d : null;
 
-    const pcr = isNum(chain?.pcr) ? chain.pcr : null;
-    const pcrDelta = pcr !== null && isNum(prevPcr.current) ? pcr - prevPcr.current : null;
-    if (pcr !== null) prevPcr.current = pcr;
+    // Stored history (server): today's PCR with 15-minute and 1-hour changes, and the previous close's levels.
+    // Live PCR is the chain when Kite is on, else today's stored reading. Before the open, the previous close
+    // is shown for reference and does not vote.
+    const ctx = val(ctxRes);
+    const pcr = isNum(chain?.pcr) ? chain.pcr : isNum(ctx?.live?.pcr) ? ctx.live.pcr : null;
+    const pcrClose = isNum(ctx?.prev_close?.pcr) ? ctx.prev_close.pcr : null;
+    const pcrDelta = isNum(ctx?.delta_15m) ? ctx.delta_15m : null;
+    const pcrDelta60 = isNum(ctx?.delta_60m) ? ctx.delta_60m : null;
     const pcrLevel = pcr === null ? null : pcr > PCR_HI ? 1 : pcr < PCR_LO ? -1 : 0;
     const pcrMove = pcrDelta === null ? null : pcrDelta > PCR_DELTA ? 1 : pcrDelta < -PCR_DELTA ? -1 : 0;
     const pcrVotes = [pcrLevel, pcrMove].filter((v) => v !== null);
@@ -190,16 +207,23 @@ export default function DayTrend() {
         name: 'NIFTY PCR + change',
         reading:
           pcr === null
-            ? 'no option chain'
+            ? pcrClose === null
+              ? 'no option chain'
+              : `${pcrClose.toFixed(2)} · Prev Close (no live reading yet)`
             : pcr.toFixed(2) +
-              (pcrDelta === null ? ' · change: first reading this session' : ` · change ${signed(pcrDelta, 3)}`),
+              (pcrDelta === null ? ' · Δ15m needs two readings' : ` · Δ15m ${signed(pcrDelta, 3)}`) +
+              (pcrDelta60 === null ? '' : ` · Δ1h ${signed(pcrDelta60, 3)}`),
         // Level and change are averaged when both exist.
         vote: pcrVotes.length ? avg(pcrVotes) : null,
       },
       {
         key: 'maxpain',
         name: 'Spot vs max pain (NIFTY)',
-        reading: isNum(mpPct) ? pctText(mpPct) + ' from max pain' : 'no option chain',
+        reading: isNum(mpPct)
+          ? pctText(mpPct) + ' from max pain'
+          : isNum(ctx?.prev_close?.max_pain)
+            ? `Prev Close max pain ${Math.round(ctx.prev_close.max_pain).toLocaleString('en-IN')} (no live spot check)`
+            : 'no option chain',
         // Spot above max pain leans down into expiry, per the Guide tab.
         vote: isNum(mpPct) ? band(-mpPct, MAX_PAIN_PCT) : null,
       },
@@ -227,6 +251,7 @@ export default function DayTrend() {
       },
       vol: val(volEdge),
       breadth,
+      prevClose: ctx?.prev_close || null,
     });
 
     // Record this read on the server, so trades logged later can copy the read in effect at their entry.
@@ -272,7 +297,7 @@ export default function DayTrend() {
 
   if (!state) return <Panel><div className="muted">Loading the day's inputs...</div></Panel>;
 
-  const { factors, regime, context, vol, breadth } = state;
+  const { factors, regime, context, vol, breadth, prevClose } = state;
   const bias = biasOf(factors);
   const active = factors.filter((f) => f.weight > 0).length;
   const score = bias.score;
@@ -313,16 +338,30 @@ export default function DayTrend() {
           />
           <Metric
             label="Max pain"
-            value={isNum(st?.max_pain) ? fmtPts(st.max_pain) : '--'}
-            sub={st?.max_pain_inside === undefined ? '' : st?.max_pain_inside ? 'inside the range' : 'outside the range'}
+            value={
+              isNum(st?.max_pain) ? fmtPts(st.max_pain) : isNum(prevClose?.max_pain) ? fmtPts(prevClose.max_pain) : '--'
+            }
+            sub={
+              isNum(st?.max_pain)
+                ? st.max_pain_inside === undefined ? '' : st.max_pain_inside ? 'inside the range' : 'outside the range'
+                : isNum(prevClose?.max_pain) ? `Prev Close ${fmtDate(prevClose.day)}` : ''
+            }
           />
           <Metric
             label="Call / put wall"
-            value={isNum(st?.call_wall) || isNum(st?.put_wall) ? `${fmtPts(st.call_wall)} / ${fmtPts(st.put_wall)}` : '--'}
+            value={
+              isNum(st?.call_wall) || isNum(st?.put_wall)
+                ? `${fmtPts(st.call_wall)} / ${fmtPts(st.put_wall)}`
+                : isNum(prevClose?.call_wall) || isNum(prevClose?.put_wall)
+                  ? `${fmtPts(prevClose.call_wall)} / ${fmtPts(prevClose.put_wall)}`
+                  : '--'
+            }
             sub={
-              st?.call_wall_inside === undefined
-                ? ''
-                : `call wall ${st.call_wall_inside ? 'inside' : 'outside'} · put wall ${st.put_wall_inside ? 'inside' : 'outside'}`
+              st?.call_wall_inside !== undefined
+                ? `call wall ${st.call_wall_inside ? 'inside' : 'outside'} · put wall ${st.put_wall_inside ? 'inside' : 'outside'}`
+                : prevClose
+                  ? `Prev Close ${fmtDate(prevClose.day)}`
+                  : ''
             }
           />
         </div>
@@ -358,7 +397,7 @@ export default function DayTrend() {
           <Metric
             label="Factors used"
             value={`${bias.used} of ${active}`}
-            sub="weighted by regime"
+            sub={bias.coverage === undefined ? '' : `${bias.coverage}% of regime weight has data`}
           />
         </div>
         <div className="muted tiny">
@@ -451,8 +490,9 @@ export default function DayTrend() {
         This page shows the data and how each factor voted. It is information only, not advice, and it
         is not a prediction. Markets can move against any read, and trading carries risk of loss.
         Weights change with India VIX: below {VIX_LOW} is range, {VIX_LOW} to {VIX_HIGH} is balanced,
-        above {VIX_HIGH} is trending. The PCR change is measured between refreshes in this browser tab,
-        so it appears after the second refresh and resets on page reload.
+        above {VIX_HIGH} is trending. The PCR changes come from stored readings taken every 5 minutes during
+        market hours, so they survive a page reload. Before the open, the previous close's levels are shown for
+        reference and do not vote.
       </div>
     </div>
   );

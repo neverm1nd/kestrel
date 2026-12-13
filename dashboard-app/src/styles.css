@@ -315,7 +315,7 @@ html, body, #root {
 .brand-name { font-weight: 800; letter-spacing: 0.12em; font-size: 15px; }
 .brand-tag { font-size: 11px; color: var(--muted); }
 .topbar-status { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
-.topbar-date, .topbar-clock { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.topbar-date, .topbar-clock { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; flex-shrink: 0; }
 .topbar-clock { color: var(--text); font-weight: 600; }
 .sync-btn {
   background: var(--amber);
@@ -329,7 +329,7 @@ html, body, #root {
   cursor: pointer;
 }
 .sync-btn:disabled { opacity: 0.6; cursor: default; }
-.sync-status { font-size: 12px; color: var(--muted); max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sync-status { font-size: 12px; color: var(--muted); max-width: 320px; min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .status-dot {
   width: 8px;

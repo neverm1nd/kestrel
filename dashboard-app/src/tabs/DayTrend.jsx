@@ -77,7 +77,7 @@ function regimeOf(vix) {
 // Weighted average over the factors that have a reading. Missing factors (n/a, e.g. the option chain
 // before Kite login) drop out and the rest are re-normalised, so the score still calculates.
 // coverage is the share of the regime's weight that has data.
-function biasOf(factors) {
+export function biasOf(factors) {
   const active = factors.filter((f) => f.weight > 0);
   const used = active.filter((f) => f.vote !== null);
   const totalW = active.reduce((s, f) => s + f.weight, 0);

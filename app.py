@@ -827,10 +827,18 @@ async def propose_trade(data: ProposalInput):
 
 @app.get("/api/trade/proposals")
 async def get_proposals(status: str | None = None):
-    """Get all trade proposals. Filter by status: pending, placed, rejected, etc."""
+    """Get all trade proposals. Filter by status: pending, placed, rejected, etc.
+    Pending ones carry ttl_remaining_sec: seconds left before approval refuses them."""
     if not order_mgr:
         return []
-    return order_mgr.get_proposals(status)
+    from scanner import approval
+    out = order_mgr.get_proposals(status)
+    for d in out:
+        if d.get("status") == "pending":
+            p = order_mgr.get_proposal(d["proposal_id"])
+            if p is not None:
+                d["ttl_remaining_sec"] = round(approval.proposal_ttl_sec(p) - approval.age_sec(p))
+    return out
 
 
 @app.post("/api/trade/approve/{proposal_id}")

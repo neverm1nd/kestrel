@@ -127,7 +127,7 @@ function Shell() {
                 exit={{ opacity: 0, y: -6 }}
                 transition={{ duration: 0.15 }}
               >
-                {Port ? <Port /> : <Placeholder title={current.label} />}
+                {Port ? <Port onNavigate={setTab} /> : <Placeholder title={current.label} />}
               </motion.div>
             </AnimatePresence>
           </main>

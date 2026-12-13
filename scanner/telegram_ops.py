@@ -278,21 +278,8 @@ def _on_callback(action: str, arg: str) -> str:
         return f"Rejected {arg}. No orders placed."
     if action == "approve":
         from scanner import approval
-        from scanner import order_rules as rules
-        from scanner import trade_engine as te
         pid, _, style = arg.partition(":")
-        m = now_ist().hour * 60 + now_ist().minute
-        if not rules.in_execution_window(m):
-            return "Not placed: Telegram orders only run 09:25 to 15:15 IST."
-        prop = order_mgr.get_proposal(pid) if order_mgr else None
-        if prop is not None and prop.strategy in rules.SHORT_PREMIUM:
-            last, prev = te._india_vix_quote(_kite())
-            chg = rules.vix_change_pct(last, prev)
-            if rules.short_premium_blocked(prop.strategy, chg):
-                return (f"Not placed: India VIX is up {chg:.1f}% on the day (block at {rules.VIX_SPIKE_PCT:.0f}%)."
-                        if chg is not None else "Not placed: India VIX unavailable, so short premium is blocked.")
-        ttl = _ttl.get(pid) or (PROPOSAL_TTL_SEC if pid in _created else approval.DEFAULT_TTL_SEC)
-        return approval.approve(order_mgr, _kite(), pid, style or "limit", "calm", ttl)["message"]
+        return approval.approve(order_mgr, _kite(), pid, style or "limit", "calm")["message"]
     return "Unknown action."
 
 

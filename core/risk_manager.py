@@ -379,17 +379,24 @@ class RiskManager:
             checks.append({"rule": "Size step-down", "passed": True, "value": disc["size_reason"],
                            "limit": "", "warning": "Risk per trade reduced: narrower spreads only"})
 
-        # 8. Market hours check
+        # 8. Market hours: new entries only. Stop-loss, targets and manual exits never pass through this gate.
         now = datetime.now()
+        mins = now.hour * 60 + now.minute
         if now.weekday() >= 5:
             blocked = True
-            reason = reason or "Markets are closed (weekend)"
-        elif now.hour < 9 or (now.hour == 9 and now.minute < 15):
+            reason = reason or "Markets closed (weekend)"
+        elif mins < 9 * 60 + 15:
             blocked = True
-            reason = reason or "Markets not yet open"
-        elif now.hour >= 15 and now.minute >= 30:
+            reason = reason or "Pre-market: no new entries before 09:15 IST"
+        elif mins < 9 * 60 + 25:
             blocked = True
-            reason = reason or "Markets are closed for the day"
+            reason = reason or "Opening-range lockout 09:15-09:25 IST: new entries open at 09:25"
+        elif mins > 15 * 60 + 15 and mins < 15 * 60 + 30:
+            blocked = True
+            reason = reason or "Late-session cutoff 15:15-15:30 IST: no new entries"
+        elif mins >= 15 * 60 + 30:
+            blocked = True
+            reason = reason or "Markets closed for the day: no new entries"
         elif now.strftime("%H:%M") < self._entry_after():
             checks.append({
                 "rule": "No early entries",

@@ -44,14 +44,51 @@ def age_sec(prop) -> float:
         return float("inf")
 
 
+def proposal_ttl_sec(prop) -> float:
+    """Approval window by DTE: 10 min at 3+ DTE, 5 at 1-2, 2 at 0. The same for every approval path."""
+    from scanner import order_rules
+    from scanner.options_chain import today_ist
+    try:
+        dte = (date.fromisoformat(prop.expiry) - today_ist()).days
+    except (TypeError, ValueError):
+        dte = None
+    return order_rules.ttl_minutes(dte) * 60
+
+
+def entry_block(prop, kite, now=None) -> str | None:
+    """Why a new entry may not be placed now, or None. Used by every approval path (dashboard, Trade tab,
+    Telegram, morning picks). Exits never come through here."""
+    from scanner import order_rules as rules
+    from scanner import trade_engine as te
+    from scanner.options_chain import now_ist
+    now = now or now_ist()
+    m = now.hour * 60 + now.minute
+    if not rules.in_execution_window(m):
+        return (f"entries run 09:25 to 15:15 IST, it is {now.strftime('%H:%M')} now.")
+    if prop.strategy in rules.SHORT_PREMIUM:
+        last, prev = te._india_vix_quote(kite)
+        chg = rules.vix_change_pct(last, prev)
+        if rules.short_premium_blocked(prop.strategy, chg):
+            return (f"India VIX is up {chg:.1f}% on the day (short premium blocked at {rules.VIX_SPIKE_PCT:.0f}%)."
+                    if chg is not None else "India VIX unavailable, so short premium is blocked.")
+    return None
+
+
 def approve(order_mgr, kite, pid: str, style: str = "limit", emotion: str = "calm",
-            ttl_sec: float = DEFAULT_TTL_SEC) -> dict:
-    """Returns {"ok": bool, "message": str, "result": dict | None}."""
+            ttl_sec: float | None = None) -> dict:
+    """The one shared approval path: dashboard Approve, Trade tab Approve, Telegram OK and morning picks.
+    Checks, in order: execution window and VIX guard, approval window (by DTE), spot guard.
+    Returns {"ok": bool, "message": str, "result": dict | None}."""
     if order_mgr is None:
         return {"ok": False, "message": "Order manager not ready. Log in to Kite first.", "result": None}
     prop = order_mgr.get_proposal(pid)
     if prop is None:
         return {"ok": False, "message": f"{pid} not found. Nothing was placed.", "result": None}
+    block = entry_block(prop, kite)
+    if block:
+        return {"ok": False, "message": f"{pid} not placed: {block} Nothing was placed.", "result": None}
+    if ttl_sec is None:
+        ttl_sec = proposal_ttl_sec(prop)
     if prop.status.value == "pending" and age_sec(prop) > ttl_sec:
         order_mgr.reject_proposal(pid, f"Expired: not approved within {ttl_sec / 60:.0f} minutes")
         return {"ok": False, "result": None,

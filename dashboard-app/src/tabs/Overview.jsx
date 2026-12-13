@@ -1,171 +1,279 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api.js';
-import { useStore } from '../store.jsx';
 import { formatINR, pnlClass } from '../format.js';
+import { biasOf, regimeTag } from './DayTrend.jsx';
 
+// Live cockpit. Reads the Day Trend view (the same numbers the Day Trend screen shows), Kite, and the
+// order manager. Nothing here places an order by itself; Approve and Reject call the Trade tab's endpoints.
 const REFRESH_MS = 30000;
-const DEFAULT_VIX = 14;
-const QUICK_VIX = [
-  { label: 'Low', vix: 11 },
-  { label: 'Normal', vix: 15 },
-  { label: 'High', vix: 20 },
-  { label: 'Extreme', vix: 28 },
+// Engine scan checkpoints, IST (keep in step with scanner/telegram_ops.py ENGINE_SLOTS).
+const SCAN_SLOTS = [
+  [9, 25], [10, 30], [12, 0], [13, 30], [14, 30],
 ];
-const REGIME_BADGE = { low: 'green', normal: 'blue', high: 'amber', extreme: 'red' };
 
-// Market state in IST: NSE cash session is 09:15-15:30 on weekdays.
-function marketState(now) {
+// IST weekday and seconds since midnight, from the browser clock.
+function istNow(now) {
   const parts = new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'Asia/Kolkata',
-    hourCycle: 'h23',
-    hour: '2-digit',
-    minute: '2-digit',
-    weekday: 'short',
+    timeZone: 'Asia/Kolkata', hourCycle: 'h23', hour: '2-digit', minute: '2-digit', second: '2-digit', weekday: 'short',
   }).formatToParts(now);
-  const get = (type) => parts.find((p) => p.type === type)?.value;
-  const isWeekday = !['Sat', 'Sun'].includes(get('weekday'));
-  const mins = Number(get('hour')) * 60 + Number(get('minute'));
-  if (isWeekday && mins >= 555 && mins <= 930) return { label: 'OPEN', tone: 'up', sub: 'Market hours' };
-  if (isWeekday && mins < 555) return { label: 'PRE-MKT', tone: 'amber', sub: 'Opens at 09:15' };
-  return { label: 'CLOSED', tone: 'neutral', sub: isWeekday ? 'After hours' : 'Weekend' };
+  const get = (t) => parts.find((p) => p.type === t)?.value;
+  return {
+    weekday: !['Sat', 'Sun'].includes(get('weekday')),
+    secs: Number(get('hour')) * 3600 + Number(get('minute')) * 60 + Number(get('second')),
+  };
 }
 
-function changeText(pct) {
-  return (pct >= 0 ? '+' : '') + pct.toFixed(2) + '%';
+function nextScan(now) {
+  const { weekday, secs } = istNow(now);
+  if (!weekday) return { label: 'Next trading day', secsLeft: null };
+  for (const [h, m] of SCAN_SLOTS) {
+    if (secs < h * 3600 + m * 60) {
+      return { label: `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`, secsLeft: h * 3600 + m * 60 - secs };
+    }
+  }
+  return { label: 'Tomorrow 09:25', secsLeft: null };
 }
 
-export default function Overview() {
-  const { kite } = useStore();
-  const authed = kite.authenticated;
+// New entries (Approve) run 09:25 to 15:15 IST on trading days. Same rule as the server's approve path.
+function entryWindow(now) {
+  const { weekday, secs } = istNow(now);
+  if (!weekday) return { open: false, badge: 'Closed: weekend' };
+  if (secs < 9 * 3600 + 25 * 60) return { open: false, badge: 'Entries open 09:25 IST' };
+  if (secs > 15 * 3600 + 15 * 60) return { open: false, badge: 'Entries closed after 15:15 IST' };
+  return { open: true, badge: 'Entries open until 15:15 IST' };
+}
+
+function fmtCountdown(sec) {
+  if (sec === null || sec === undefined) return '--';
+  if (sec <= 0) return 'expired';
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+const pct = (n) => (isNum(n) ? (n >= 0 ? '+' : '') + n.toFixed(2) + '%' : '--');
+const num = (n, d = 2) => (isNum(n) ? n.toFixed(d) : '--');
+const isNum = (n) => typeof n === 'number' && Number.isFinite(n);
+
+export default function Overview({ onNavigate }) {
   const [now, setNow] = useState(() => new Date());
-  const [live, setLive] = useState({ nifty: null, bnf: null, niftyChg: 0, bnfChg: 0 });
-  const [vixText, setVixText] = useState('--');
-  const [regime, setRegime] = useState(null); // { name, desc }
+  const [snap, setSnap] = useState(null);
+  const [view, setView] = useState(null); // Day Trend view, cached and live
   const [risk, setRisk] = useState(null);
-  const [vixInput, setVixInput] = useState(String(DEFAULT_VIX));
-  const [strategies, setStrategies] = useState([]);
-  const [detail, setDetail] = useState(null);
-  const [error, setError] = useState('');
+  const [margins, setMargins] = useState(null);
+  const [liveRisk, setLiveRisk] = useState(null);
+  const [expiry, setExpiry] = useState(null);
+  const [pending, setPending] = useState([]);
+  const [pendingAt, setPendingAt] = useState(0);
+  const [canTradeOpen, setCanTradeOpen] = useState(false);
+  const [msg, setMsg] = useState('');
+  const [busy, setBusy] = useState('');
 
-  const loadRisk = useCallback(async () => {
-    try {
-      setRisk(await api('/api/risk'));
-    } catch {
-      // Keep the last good value.
-    }
+  const loadAll = useCallback(async () => {
+    const grab = async (path, apply) => {
+      try {
+        apply(await api(path));
+      } catch {
+        // Keep the last good value; each panel shows its own empty state.
+      }
+    };
+    await Promise.all([
+      grab('/api/day-trend', (r) => {
+        if (r?.view) setView(r.view);
+      }),
+      grab('/api/live/snapshot', setSnap),
+      grab('/api/risk', setRisk),
+      grab('/api/live/margins', setMargins),
+      grab('/api/live/risk', setLiveRisk),
+      grab('/api/expiry/status', setExpiry),
+      grab('/api/trade/proposals?status=pending', (rows) => {
+        setPending(Array.isArray(rows) ? rows : []);
+        setPendingAt(Date.now());
+      }),
+    ]);
   }, []);
 
-  const lookup = useCallback(async (vix) => {
-    try {
-      const data = await api(`/api/strategy/for-regime?vix=${vix}`);
-      const r = data.regime || {};
-      setRegime({ name: r.regime || 'normal', desc: r.notes || `VIX: ${vix}` });
-      setVixText(vix.toFixed(1));
-      setStrategies(data.strategies || []);
-      setError('');
-    } catch (e) {
-      setError('Strategy lookup failed: ' + e.message);
-    }
-  }, []);
-
-  const refreshLive = useCallback(async () => {
-    if (!authed) return; // Live data needs a Kite login.
-    try {
-      const d = await api('/api/live/snapshot');
-      const vix = d.india_vix || 0;
-      if (!vix) return; // Not connected to Kite: nothing live to show.
-      setLive({
-        nifty: d.nifty_spot || 0,
-        bnf: d.banknifty_spot || 0,
-        niftyChg: d.nifty_change_pct || 0,
-        bnfChg: d.banknifty_change_pct || 0,
-      });
-      setVixText(vix.toFixed(2));
-      const name = vix < 13 ? 'low' : vix < 18 ? 'normal' : vix < 25 ? 'high' : 'extreme';
-      setRegime({ name, desc: `VIX: ${vix.toFixed(2)}` });
-    } catch {
-      // Not connected: leave the panels as they are.
-    }
-  }, [authed]);
-
-  // First load, then refresh every 30 seconds.
   useEffect(() => {
-    loadRisk();
-    lookup(DEFAULT_VIX);
-    refreshLive();
-    const id = setInterval(() => {
-      refreshLive();
-      loadRisk();
-    }, REFRESH_MS);
+    loadAll();
+    const id = setInterval(loadAll, REFRESH_MS);
     return () => clearInterval(id);
-  }, [loadRisk, lookup, refreshLive]);
+  }, [loadAll]);
 
-  // Clock for the market-hours tile.
   useEffect(() => {
     const id = setInterval(() => setNow(new Date()), 1000);
     return () => clearInterval(id);
   }, []);
 
-  function analyze(vix) {
-    setVixInput(String(vix));
-    lookup(vix);
-  }
+  // ---- Derived values ----
+  const factors = view?.factors || [];
+  const bias = biasOf(factors);
+  const vol = view?.vol || null;
+  const spread = isNum(vol?.iv_rv_spread) ? vol.iv_rv_spread : null;
+  const tag = regimeTag(bias.score, spread);
+  const straddle = vol?.straddle || null;
+  // One VIX for the whole screen: live if available, otherwise the Day Trend VIX.
+  const vixLive = isNum(snap?.india_vix) && snap.india_vix > 0 ? snap.india_vix : null;
+  const vix = vixLive ?? (isNum(view?.context?.vix) ? view.context.vix : null);
+  const nifty = isNum(snap?.nifty_spot) && snap.nifty_spot > 0 ? snap.nifty_spot : null;
+  const bnf = isNum(snap?.banknifty_spot) && snap.banknifty_spot > 0 ? snap.banknifty_spot : null;
+  const maxPain = isNum(vol?.max_pain) ? vol.max_pain : null;
+  const mpDist = nifty && maxPain ? ((nifty - maxPain) / maxPain) * 100 : null;
+  const niftyExp = expiry?.expiries?.find((e) => e.underlying === 'NIFTY');
+  const scan = nextScan(now);
+  const entry = entryWindow(now);
 
-  async function showDetail(name) {
-    try {
-      setDetail({ name, data: await api(`/api/strategy/${encodeURIComponent(name)}`) });
-    } catch (e) {
-      setDetail({ name, error: e.message });
-    }
-  }
-
-  const market = marketState(now);
   const s = risk?.state || {};
   const dd = s.drawdown_pct || 0;
   const ddColor = dd < 5 ? 'var(--green)' : dd < 10 ? 'var(--amber)' : 'var(--red)';
-  const regimeName = regime?.name ?? 'normal';
+  const eq = margins?.equity || {};
+  const avail = eq.available?.live_balance;
+  const used = eq.utilised?.debits;
+  const mtm = isNum(eq.utilised?.m2m_realised) && isNum(eq.utilised?.m2m_unrealised)
+    ? eq.utilised.m2m_realised + eq.utilised.m2m_unrealised
+    : liveRisk?.summary?.total_pnl ?? null;
+  const usedPct = isNum(avail) && isNum(used) && used + avail > 0 ? (used / (used + avail)) * 100 : null;
+  const blockedChecks = (risk?.checks || []).filter((c) => c.passed === false || c.ok === false);
+
+  // ---- Actions ----
+  async function generateProposal() {
+    setBusy('gen');
+    setMsg('');
+    try {
+      const nearest = await api('/api/engine/nearest-expiry?underlying=NIFTY');
+      const biasQ = bias.score === null ? '' : `&bias=${bias.score}`;
+      const res = await api(`/api/engine/propose?underlying=NIFTY&expiry=${nearest.expiry}${biasQ}`, { method: 'POST' });
+      if (res?.proposal) {
+        setMsg(`Proposal ${res.proposal.proposal_id} created.`);
+        onNavigate?.('trade');
+      } else {
+        setMsg(res?.reason || 'No proposal: the checklist did not pass.');
+      }
+    } catch (e) {
+      setMsg('Could not generate a proposal: ' + e.message);
+    } finally {
+      setBusy('');
+      loadAll();
+    }
+  }
+
+  async function decide(id, action) {
+    setBusy(id);
+    setMsg('');
+    try {
+      const out = await api(`/api/trade/${action}/${id}`, { method: 'POST' });
+      setMsg(out?.message || (action === 'approve' ? `Placed ${id}.` : `Rejected ${id}.`));
+    } catch (e) {
+      setMsg(e.message);
+    } finally {
+      setBusy('');
+      loadAll();
+    }
+  }
+
+  const positions = liveRisk?.rows || [];
+  const optionRows = positions.filter((r) => r.kind === 'option');
+  const otherRows = positions.filter((r) => r.kind !== 'option');
+  // Seconds left on a pending proposal, counted down from the last load.
+  const pendingLeft = (p) => (isNum(p.ttl_remaining_sec) ? p.ttl_remaining_sec - (now.getTime() - pendingAt) / 1000 : null);
 
   return (
     <div className="overview">
-      <div className={`regime-bar regime-${regimeName}`}>
-        <span className="regime-label">{regime ? `${regimeName.toUpperCase()} VOL` : '--'}</span>
-        <span className="regime-desc">
-          {regime?.desc ?? 'Enter market data or connect Kite for live regime'}
-        </span>
+      {/* 1. Top strip: four cards */}
+      <div className="metric-grid">
+        <section className="metric">
+          <div className="metric-label">NIFTY 50</div>
+          <div className="metric-value">{nifty ? nifty.toLocaleString('en-IN') : '--'}</div>
+          <div className={`metric-sub ${pnlClass(snap?.nifty_change_pct)}`}>{pct(snap?.nifty_change_pct)}</div>
+          <div className="muted tiny">vs max pain {pct(mpDist)} · VWAP not in feed</div>
+        </section>
+        <section className="metric">
+          <div className="metric-label">BANK NIFTY</div>
+          <div className="metric-value">{bnf ? bnf.toLocaleString('en-IN') : '--'}</div>
+          <div className={`metric-sub ${pnlClass(snap?.banknifty_change_pct)}`}>{pct(snap?.banknifty_change_pct)}</div>
+        </section>
+        <section className="metric">
+          <div className="metric-label">Volatility &amp; range</div>
+          <div className="metric-value">VIX {num(vix)}</div>
+          <div className="metric-sub">
+            IV−RV {num(spread)} · IVP {isNum(vol?.ivp) ? vol.ivp.toFixed(0) + '%' : '--'}
+          </div>
+          <div className="muted tiny">
+            1-SD range {straddle && nifty !== null ? `${num(straddle.lower, 0)} to ${num(straddle.upper, 0)}` : '--'}
+          </div>
+        </section>
+        <section className="metric">
+          <div className="metric-label">Next scan &amp; expiry</div>
+          <div className="metric-value">{scan.label}</div>
+          <div className="metric-sub">{scan.secsLeft === null ? 'no scan today' : `in ${fmtCountdown(scan.secsLeft)}`}</div>
+          <div className="muted tiny">
+            NIFTY DTE {niftyExp?.dte ?? '--'}{niftyExp?.expiry ? ` · ${niftyExp.expiry}` : ''}
+          </div>
+        </section>
       </div>
 
-      <div className="metric-grid">
-        <Metric label="India VIX" value={vixText}
-          sub={regime ? `${regimeName.toUpperCase()} regime` : 'Awaiting data'}
-          subTone={regime ? ({ low: 'up', high: 'amber', extreme: 'down' }[regimeName] || 'neutral') : 'neutral'} />
-        <Metric label="Nifty 50"
-          value={live.nifty == null ? '--' : live.nifty.toLocaleString('en-IN')}
-          sub={live.nifty == null ? '--' : changeText(live.niftyChg)}
-          subTone={pnlClass(live.niftyChg)} />
-        <Metric label="Bank Nifty"
-          value={live.bnf == null ? '--' : live.bnf.toLocaleString('en-IN')}
-          sub={live.bnf == null ? '--' : changeText(live.bnfChg)}
-          subTone={pnlClass(live.bnfChg)} />
-        <Metric label="Market Hours" value={market.label}
-          valueTone={market.tone} sub={market.sub}
-          subTone={market.tone === 'amber' ? 'amber' : 'neutral'} />
-      </div>
+      {/* 2. Live playbook, synced from Day Trend */}
+      <section className="panel">
+        <header className="panel-header">
+          <span className="panel-title">Live playbook</span>
+          <span className={`badge ${tag?.tone === 'up' ? 'green' : tag?.tone === 'down' ? 'red' : 'blue'}`}>
+            {tag ? tag.label : 'NO TAG'}
+          </span>
+        </header>
+        <div className="panel-body">
+          {!view ? (
+            <div className="empty">No Day Trend view yet. Open the Day Trend tab once today.</div>
+          ) : (
+            <div className="metric-grid four">
+              <Metric label="Composite score" value={bias.score === null ? '--' : (bias.score > 0 ? '+' : '') + bias.score.toFixed(2)} sub={bias.label} />
+              <Metric label="Strategy tag" value={tag ? tag.label : '--'} small sub={tag?.note} />
+              <Metric label="IV − RV spread" value={num(spread)} sub={`IV ${num(vol?.iv)} · RV ${num(vol?.rv30)}`} />
+              <Metric label="IV percentile" value={isNum(vol?.ivp) ? vol.ivp.toFixed(0) + '%' : '--'} sub={vol?.ivp_samples ? `of ${vol.ivp_samples} sessions` : ''} />
+              <Metric label="1-SD expected move" value={straddle ? `±${num(straddle.expected_move, 0)} pts` : '--'}
+                sub={straddle ? `${num(straddle.lower, 0)} to ${num(straddle.upper, 0)}` : ''} />
+              <Metric label="Max pain" value={maxPain ? maxPain.toLocaleString('en-IN') : '--'} sub={mpDist === null ? '' : `spot ${pct(mpDist)} from max pain`} />
+            </div>
+          )}
+          <div className="lookup-row" style={{ marginTop: 12 }}>
+            <button type="button" className="btn primary" onClick={generateProposal} disabled={busy === 'gen' || !view}>
+              {busy === 'gen' ? 'Checking…' : 'Generate NIFTY proposal'}
+            </button>
+            <button type="button" className="btn" onClick={() => onNavigate?.('trade')}>Open Trade tab</button>
+            <span className="muted tiny">Uses the Day Trend bias ({bias.score === null ? 'none' : (bias.score > 0 ? '+' : '') + bias.score.toFixed(2)}).</span>
+          </div>
+          {msg && <div className="muted tiny" style={{ marginTop: 8 }}>{msg}</div>}
+        </div>
+      </section>
 
       <div className="panel-grid">
+        {/* 3. Risk and margin */}
         <section className="panel">
           <header className="panel-header">
-            <span className="panel-title">Risk Dashboard</span>
+            <span className="panel-title">Risk &amp; margin</span>
             {risk && (
-              <span className={`badge ${risk.can_trade ? 'green' : 'red'}`}>
-                {risk.can_trade ? 'OK' : risk.reason || 'BLOCKED'}
-              </span>
+              <button type="button" className={`badge ${risk.can_trade ? 'green' : 'red'}`}
+                onClick={() => setCanTradeOpen((o) => !o)} style={{ cursor: 'pointer', border: 0 }}>
+                {risk.can_trade ? 'CAN TRADE' : 'BLOCKED'}
+              </button>
             )}
           </header>
           <div className="panel-body">
+            {canTradeOpen && risk && (
+              <div className="muted tiny" style={{ marginBottom: 10 }}>
+                <div><strong>Reason:</strong> {risk.can_trade ? 'none, entries allowed' : risk.reason || 'blocked, no reason given'}</div>
+                {blockedChecks.map((c, i) => (
+                  <div key={i}>✗ {c.name || c.label || 'check'}{c.detail || c.message ? `: ${c.detail || c.message}` : ''}</div>
+                ))}
+                <div>Orders from Telegram or the Trade tab open at 09:25 IST and stop at 15:15 IST.</div>
+              </div>
+            )}
             <div className="metric-row">
-              <Metric label="Daily P&L" value={formatINR(s.daily_pnl || 0)} valueTone={pnlClass(s.daily_pnl)} />
-              <Metric label="Weekly P&L" value={formatINR(s.weekly_pnl || 0)} valueTone={pnlClass(s.weekly_pnl)} />
+              <Metric label="Intraday MTM" value={formatINR(mtm || 0)} valueTone={pnlClass(mtm)} sub="realised + unrealised (Kite)" />
               <Metric label="Monthly P&L" value={formatINR(s.monthly_pnl || 0)} valueTone={pnlClass(s.monthly_pnl)} />
+            </div>
+            <div className="metric-row">
+              <Metric label="Available margin" value={isNum(avail) ? formatINR(avail) : '--'} sub="Kite funds" />
+              <Metric label="Used margin" value={isNum(used) ? formatINR(used) : '--'}
+                sub={usedPct === null ? '' : `${usedPct.toFixed(0)}% of used + available`} />
             </div>
             <div className="risk-block">
               <div className="metric-label">Drawdown</div>
@@ -173,81 +281,87 @@ export default function Overview() {
                 <div className="risk-fill" style={{ width: `${Math.min((dd / 20) * 100, 100)}%`, background: ddColor }} />
               </div>
               <div className="risk-labels">
-                <span>{dd.toFixed(1)}%</span>
-                <span>5%</span>
-                <span>10%</span>
-                <span className="red-text">20% MAX</span>
+                <span>{dd.toFixed(1)}%</span><span>5%</span><span>10%</span><span className="red-text">20% MAX</span>
               </div>
-            </div>
-            <div className="metric-row">
-              <Metric label="Open Positions" value={s.open_positions || 0} />
-              <Metric label="Can Trade"
-                value={risk ? (risk.can_trade ? 'YES' : 'BLOCKED') : '--'}
-                valueTone={risk ? (risk.can_trade ? 'up' : 'down') : 'neutral'}
-                small />
             </div>
           </div>
         </section>
 
+        {/* 4. Open positions and pending proposals */}
         <section className="panel">
           <header className="panel-header">
-            <span className="panel-title">Suggested Strategies</span>
-            <span className={`badge ${REGIME_BADGE[regimeName] || 'blue'}`}>{regimeName.toUpperCase()}</span>
+            <span className="panel-title">Open positions &amp; pending proposals</span>
+            <span className={`badge ${entry.open ? 'green' : 'amber'}`}>{entry.badge}</span>
+            {liveRisk?.summary && <span className="muted tiny">net delta {num(liveRisk.summary.net_delta_units, 0)} units</span>}
           </header>
           <div className="panel-body">
-            {strategies.length === 0 ? (
-              <div className="empty">{error || 'Set VIX level to see strategies'}</div>
+            {optionRows.length === 0 && otherRows.length === 0 ? (
+              <div className="empty">No open positions{liveRisk ? '' : ' (connect Kite to see them)'}.</div>
             ) : (
-              strategies.map((raw) => {
-                const st = typeof raw === 'string' ? { name: raw } : raw;
-                const name = st.name || raw;
+              <table className="data-table">
+                <thead>
+                  <tr><th>Leg</th><th>Qty</th><th>Avg</th><th>LTP</th><th>MTM</th><th>SL / target</th><th>Delta</th><th>Theta</th></tr>
+                </thead>
+                <tbody>
+                  {optionRows.map((r) => (
+                    <tr key={r.tradingsymbol}>
+                      <td>{r.side} {r.strike} {r.type}</td>
+                      <td>{r.quantity}</td>
+                      <td>{num(r.average_price)}</td>
+                      <td>{num(r.ltp)}</td>
+                      <td className={pnlClass(r.pnl)}>{formatINR(r.pnl)}</td>
+                      <td className="muted">not tracked</td>
+                      <td>{num(r.delta_units, 1)}</td>
+                      <td className="muted">n/a</td>
+                    </tr>
+                  ))}
+                  {otherRows.map((r) => (
+                    <tr key={r.tradingsymbol}>
+                      <td>{r.side} {r.tradingsymbol}</td>
+                      <td>{r.quantity}</td>
+                      <td>--</td>
+                      <td>--</td>
+                      <td className={pnlClass(r.pnl)}>{formatINR(r.pnl)}</td>
+                      <td className="muted">--</td>
+                      <td>--</td>
+                      <td className="muted">--</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+
+            <div className="muted tiny" style={{ margin: '14px 0 6px' }}>Pending proposals</div>
+            {pending.length === 0 ? (
+              <div className="empty">None waiting for approval.</div>
+            ) : (
+              pending.map((p) => {
+                const left = pendingLeft(p);
                 return (
-                  <button type="button" className="strategy-card" key={name} onClick={() => showDetail(name)}>
-                    <div className="strategy-name">{String(name).replace(/_/g, ' ').toUpperCase()}</div>
-                    <div className="strategy-desc">{st.description || st.edge || ''}</div>
-                    <div className="tags">
-                      {st.direction && <span className="tag">{st.direction}</span>}
-                      {st.max_lots && <span className="tag">Max {st.max_lots} lots</span>}
-                      {(st.instruments || []).map((i) => <span className="tag" key={i}>{i}</span>)}
+                  <div key={p.proposal_id} className="strategy-card" style={{ marginBottom: 8 }}>
+                    <div className="strategy-name">{p.underlying} · {String(p.strategy || '').replace(/_/g, ' ')}</div>
+                    <div className="muted tiny">
+                      {(p.legs || []).map((l) => `${l.transaction_type} ${l.quantity} ${l.tradingsymbol}`).join(' · ')}
                     </div>
-                  </button>
+                    <div className="muted tiny">
+                      max loss {formatINR(p.max_risk_inr || 0)} · expires in{' '}
+                      <span className={left !== null && left <= 60 ? 'red-text' : ''}>{fmtCountdown(left)}</span>
+                    </div>
+                    <div className="lookup-row" style={{ marginTop: 6 }}>
+                      <button type="button" className="btn primary small"
+                        disabled={!entry.open || busy === p.proposal_id || (left !== null && left <= 0)}
+                        title={entry.open ? '' : entry.badge}
+                        onClick={() => decide(p.proposal_id, 'approve')}>Approve</button>
+                      <button type="button" className="btn small" disabled={busy === p.proposal_id}
+                        onClick={() => decide(p.proposal_id, 'reject')}>Reject</button>
+                    </div>
+                  </div>
                 );
               })
-            )}
-            {detail && (
-              <pre className="detail">
-                {detail.error ? `${detail.name}: ${detail.error}` : JSON.stringify(detail.data, null, 2).slice(0, 1200)}
-              </pre>
             )}
           </div>
         </section>
       </div>
-
-      <section className="panel">
-        <header className="panel-header">
-          <span className="panel-title">Strategy Lookup</span>
-        </header>
-        <div className="panel-body lookup-row">
-          <label className="field">
-            <span className="field-label">VIX Level</span>
-            <input type="number" className="input" value={vixInput} step="0.5" min="8" max="50"
-              onChange={(e) => setVixInput(e.target.value)} />
-          </label>
-          <button type="button" className="btn primary" onClick={() => analyze(parseFloat(vixInput) || DEFAULT_VIX)}>
-            Analyze
-          </button>
-          <div className="field">
-            <span className="field-label">Quick Set</span>
-            <div className="quick">
-              {QUICK_VIX.map((q) => (
-                <button type="button" className="btn small" key={q.label} onClick={() => analyze(q.vix)}>
-                  {q.label}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-      </section>
     </div>
   );
 }

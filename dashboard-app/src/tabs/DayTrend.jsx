@@ -1,17 +1,37 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { Panel, Metric } from '../components/ui.jsx';
 import { isOutlier } from './OIScanner.jsx';
 import { fmtDate } from '../dates.js';
 
-// Every factor gets one equal vote: +1 bullish, -1 bearish, 0 neutral, null = no data.
-// The bias is the average of the votes that have data.
+// Each factor votes +1 bullish, -1 bearish, 0 neutral, null = no data.
+// The weights depend on India VIX (the regime). The bias is the weighted average
+// of the votes that have data, so a missing factor drops out and the rest re-weight.
 const REFRESH_MS = 60000;
-const LEAN = 0.25; // average vote needed to call a lean either way
+const LEAN = 0.25; // weighted average needed to call a lean either way
 const MOVE_PCT = 0.25; // a % move smaller than this counts as flat
 const PCR_HI = 1.1; // put/call OI ratio above this reads bullish (see Guide tab)
 const PCR_LO = 0.9;
+const PCR_DELTA = 0.02; // a PCR change of this size or more between refreshes counts as a move
 const MAX_PAIN_PCT = 0.3; // spot this far from max pain counts as a pull toward it
+const VIX_LOW = 13; // below this: range / mean-reversion
+const VIX_HIGH = 16; // above this: trending / momentum
+
+// Regime weights, in percent. Each set adds up to 100.
+const REGIMES = {
+  low: {
+    label: 'LOW VIX · RANGE',
+    weights: { maxpain: 30, pcr: 30, oi: 20, fiiFut: 10, gfut: 10, gidx: 0, fiiCash: 0 },
+  },
+  normal: {
+    label: 'NORMAL VIX · BALANCED',
+    weights: { fiiFut: 25, pcr: 20, oi: 20, gfut: 15, maxpain: 10, fiiCash: 10, gidx: 0 },
+  },
+  high: {
+    label: 'HIGH VIX · TRENDING',
+    weights: { fiiFut: 30, gfut: 25, oi: 25, gidx: 10, pcr: 10, maxpain: 0, fiiCash: 0 },
+  },
+};
 
 const isNum = (x) => typeof x === 'number' && Number.isFinite(x);
 const rowsOf = (x) => (Array.isArray(x) ? x : x?.rows || []);
@@ -22,27 +42,35 @@ const voteLabel = (v) => (v === null ? 'n/a' : v > 0 ? 'Bullish' : v < 0 ? 'Bear
 const voteTone = (v) => (v === null ? 'dim' : v > 0 ? 'up' : v < 0 ? 'down' : 'neutral');
 const pctText = (x) => (isNum(x) ? (x > 0 ? '+' : '') + x.toFixed(2) + '%' : '--');
 const crText = (x) => (isNum(x) ? (x > 0 ? '+' : '') + Math.round(x).toLocaleString('en-IN') + ' cr' : '--');
+const signed = (x, digits = 0) => (isNum(x) ? (x > 0 ? '+' : '') + x.toFixed(digits) : '--');
 
-function biasOf(votes) {
-  const used = votes.filter((v) => v !== null);
+function regimeOf(vix) {
+  if (!isNum(vix)) return { key: 'normal', ...REGIMES.normal, note: 'VIX unavailable, using normal weights' };
+  if (vix < VIX_LOW) return { key: 'low', ...REGIMES.low };
+  if (vix <= VIX_HIGH) return { key: 'normal', ...REGIMES.normal };
+  return { key: 'high', ...REGIMES.high };
+}
+
+function biasOf(factors) {
+  const used = factors.filter((f) => f.vote !== null && f.weight > 0);
   if (used.length < 3) return { label: 'NOT ENOUGH DATA', tone: 'dim', score: null, used: used.length };
-  const score = avg(used);
+  const wsum = used.reduce((s, f) => s + f.weight, 0);
+  const score = used.reduce((s, f) => s + f.weight * f.vote, 0) / wsum;
   if (score >= LEAN) return { label: 'BULLISH LEAN', tone: 'up', score, used: used.length };
   if (score <= -LEAN) return { label: 'BEARISH LEAN', tone: 'down', score, used: used.length };
   return { label: 'MIXED / NEUTRAL', tone: 'neutral', score, used: used.length };
 }
 
 export default function DayTrend() {
-  const [factors, setFactors] = useState(null);
-  const [context, setContext] = useState({});
+  const [state, setState] = useState(null); // { factors, regime, context }
   const [refreshed, setRefreshed] = useState('');
+  const prevPcr = useRef(null); // last PCR reading, kept in the browser to measure its change
 
   const load = useCallback(async () => {
-    const [glob, gfut, fiiBoard, fut, nearest, oi, news, upcoming, snap] = await Promise.allSettled([
+    const [glob, gfut, fiiBoard, nearest, oi, news, upcoming, snap] = await Promise.allSettled([
       api('/api/market/global'),
       api('/api/market/global-futures'),
       api('/api/fii-dii'),
-      api('/api/market/futures'),
       api('/api/engine/nearest-expiry?underlying=NIFTY'),
       api('/api/scanner/oi/results'),
       api('/api/market/news'),
@@ -62,6 +90,9 @@ export default function DayTrend() {
       }
     }
 
+    const vix = val(snap)?.india_vix;
+    const regime = regimeOf(isNum(vix) ? vix : null);
+
     const board = val(fiiBoard);
     const a = board?.analytics;
     const fo = board?.fo;
@@ -69,8 +100,17 @@ export default function DayTrend() {
     const gfutAvg = avg(rowsOf(val(gfut)).map((r) => r.change_pct).filter(isNum));
     const fii5 = a?.days ? a.windows?.['5d']?.fii_net : null;
     const futNet = fo?.days ? fo.fut_net : null;
+    const futChg5 = fo?.days && isNum(fo.fut_change_5d) ? fo.fut_change_5d : null;
+
     const pcr = isNum(chain?.pcr) ? chain.pcr : null;
+    const pcrDelta = pcr !== null && isNum(prevPcr.current) ? pcr - prevPcr.current : null;
+    if (pcr !== null) prevPcr.current = pcr;
+    const pcrLevel = pcr === null ? null : pcr > PCR_HI ? 1 : pcr < PCR_LO ? -1 : 0;
+    const pcrMove = pcrDelta === null ? null : pcrDelta > PCR_DELTA ? 1 : pcrDelta < -PCR_DELTA ? -1 : 0;
+    const pcrVotes = [pcrLevel, pcrMove].filter((v) => v !== null);
+
     const mpPct = chain?.spot_vs_max_pain?.pct;
+
     // Only outliers count: a clear move in price and in OI, not a near-zero flip.
     const oiRows = rowsOf(val(oi));
     const outl = oiRows.filter(isOutlier);
@@ -80,37 +120,52 @@ export default function DayTrend() {
 
     const list = [
       {
+        key: 'gidx',
         name: 'Global indices',
         reading: pctText(globalAvg) + ' avg across markets',
         vote: band(globalAvg, MOVE_PCT),
       },
       {
+        key: 'gfut',
         name: 'Global futures',
         reading: pctText(gfutAvg) + ' avg',
         vote: band(gfutAvg, MOVE_PCT),
       },
       {
+        key: 'fiiCash',
         name: 'FII cash flow (5 days)',
         reading: crText(fii5) + (a?.latest?.date ? ' · to ' + fmtDate(a.latest.date) : ''),
         vote: sgn(fii5),
       },
       {
-        name: 'FII index futures',
-        reading: futNet === null ? 'no F&O data yet' : `${futNet > 0 ? '+' : ''}${futNet} contracts`,
-        vote: sgn(futNet),
+        key: 'fiiFut',
+        name: 'FII index futures change (5 days)',
+        reading:
+          futChg5 === null
+            ? 'no 5-day change yet'
+            : `${signed(futChg5)} contracts over 5 days${futNet === null ? '' : ` · level ${signed(futNet)}`}`,
+        vote: sgn(futChg5),
       },
       {
-        name: 'Put/call ratio (NIFTY)',
-        reading: pcr === null ? 'no option chain' : pcr.toFixed(2),
-        vote: pcr === null ? null : pcr > PCR_HI ? 1 : pcr < PCR_LO ? -1 : 0,
+        key: 'pcr',
+        name: 'NIFTY PCR + change',
+        reading:
+          pcr === null
+            ? 'no option chain'
+            : pcr.toFixed(2) +
+              (pcrDelta === null ? ' · change: first reading this session' : ` · change ${signed(pcrDelta, 3)}`),
+        // Level and change are averaged when both exist.
+        vote: pcrVotes.length ? avg(pcrVotes) : null,
       },
       {
+        key: 'maxpain',
         name: 'Spot vs max pain (NIFTY)',
         reading: isNum(mpPct) ? pctText(mpPct) + ' from max pain' : 'no option chain',
         // Spot above max pain leans down into expiry, per the Guide tab.
         vote: isNum(mpPct) ? band(-mpPct, MAX_PAIN_PCT) : null,
       },
       {
+        key: 'oi',
         name: 'OI outliers (price and OI both moving)',
         reading: oiRows.length ? `${longB} long · ${shortB} short buildup outliers` : 'not scanned yet',
         // Needs at least 3 outliers, and 60% of them must agree.
@@ -123,13 +178,16 @@ export default function DayTrend() {
                 ? longB > shortB ? 1 : -1
                 : 0,
       },
-    ];
+    ].map((f) => ({ ...f, weight: regime.weights[f.key] ?? 0 }));
 
-    setFactors(list);
-    setContext({
-      vix: val(snap)?.india_vix || null,
-      highNews: rowsOf(val(news)).filter((n) => n.impact === 'high').length,
-      events: rowsOf(val(upcoming)).length,
+    setState({
+      factors: list,
+      regime,
+      context: {
+        vix: isNum(vix) ? vix : null,
+        highNews: rowsOf(val(news)).filter((n) => n.impact === 'high').length,
+        events: rowsOf(val(upcoming)).length,
+      },
     });
     setRefreshed(new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' }) + ' IST');
   }, []);
@@ -140,9 +198,11 @@ export default function DayTrend() {
     return () => clearInterval(id);
   }, [load]);
 
-  if (!factors) return <Panel><div className="muted">Loading the day's inputs...</div></Panel>;
+  if (!state) return <Panel><div className="muted">Loading the day's inputs...</div></Panel>;
 
-  const bias = biasOf(factors.map((f) => f.vote));
+  const { factors, regime, context } = state;
+  const bias = biasOf(factors);
+  const active = factors.filter((f) => f.weight > 0).length;
 
   return (
     <div className="stack">
@@ -163,15 +223,19 @@ export default function DayTrend() {
             sub={`range -1 to +1 · lean needs ±${LEAN}`}
           />
           <Metric
-            label="Factors used"
-            value={`${bias.used} of ${factors.length}`}
-            sub="equal weights"
+            label="Regime"
+            value={regime.label}
+            small
+            sub={context.vix === null ? regime.note : `India VIX ${context.vix.toFixed(2)}`}
           />
           <Metric
-            label="India VIX"
-            value={isNum(context.vix) ? context.vix.toFixed(2) : '--'}
-            sub={`${context.highNews} high-impact news · ${context.events} events ahead`}
+            label="Factors used"
+            value={`${bias.used} of ${active}`}
+            sub="weighted by regime"
           />
+        </div>
+        <div className="muted tiny">
+          {context.highNews} high-impact news · {context.events} events ahead
         </div>
       </Panel>
 
@@ -180,14 +244,16 @@ export default function DayTrend() {
           <thead>
             <tr>
               <th>Factor</th>
+              <th>Weight</th>
               <th>Reading</th>
               <th>Vote</th>
             </tr>
           </thead>
           <tbody>
             {factors.map((f) => (
-              <tr key={f.name}>
+              <tr key={f.key}>
                 <td className="strong">{f.name}</td>
+                <td className={f.weight > 0 ? '' : 'dim'}>{f.weight}%</td>
                 <td className="muted">{f.reading}</td>
                 <td className={voteTone(f.vote)}>{voteLabel(f.vote)}</td>
               </tr>
@@ -199,6 +265,9 @@ export default function DayTrend() {
       <div className="fine-print">
         This page shows the data and how each factor voted. It is information only, not advice, and it
         is not a prediction. Markets can move against any read, and trading carries risk of loss.
+        Weights change with India VIX: below {VIX_LOW} is range, {VIX_LOW} to {VIX_HIGH} is balanced,
+        above {VIX_HIGH} is trending. The PCR change is measured between refreshes in this browser tab,
+        so it appears after the second refresh and resets on page reload.
       </div>
     </div>
   );

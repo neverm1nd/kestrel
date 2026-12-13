@@ -23,7 +23,8 @@ import Journal from './tabs/Journal.jsx';
 import Analytics from './tabs/Analytics.jsx';
 import Settings from './tabs/Settings.jsx';
 import Guide from './tabs/Guide.jsx';
-import { ALL_TABS } from './tabs.js';
+import SubNav from './components/SubNav.jsx';
+import { ALL_TABS, NAV_GROUPS } from './tabs.js';
 
 // Every sidebar tab maps to its view.
 const PORTED = {
@@ -62,30 +63,73 @@ function ConnectionBanner() {
   );
 }
 
+const STORE_KEY = 'kestrel.lastTabByGroup';
+
+function readLastTabs() {
+  try {
+    return JSON.parse(localStorage.getItem(STORE_KEY) || '{}');
+  } catch {
+    return {};
+  }
+}
+
+function groupOfTab(tabId) {
+  return NAV_GROUPS.find((g) => g.tabs.some((t) => t.id === tabId)) ?? NAV_GROUPS[0];
+}
+
 function Shell() {
-  const [activeTab, setActiveTab] = useState('overview');
+  const [activeTab, setActiveTabState] = useState('overview');
+  const [lastTabs, setLastTabs] = useState(readLastTabs);
+  const group = groupOfTab(activeTab);
   const current = ALL_TABS.find((t) => t.id === activeTab) ?? ALL_TABS[0];
   const Port = PORTED[current.id];
+
+  // Moving to a screen remembers it for its group.
+  function setTab(tabId) {
+    setActiveTabState(tabId);
+    const g = groupOfTab(tabId);
+    setLastTabs((prev) => {
+      const next = { ...prev, [g.id]: tabId };
+      try {
+        localStorage.setItem(STORE_KEY, JSON.stringify(next));
+      } catch {
+        // Storage is optional; the screen still changes.
+      }
+      return next;
+    });
+  }
+
+  // Clicking a group opens the screen you last used in it.
+  function setGroup(groupId) {
+    const g = NAV_GROUPS.find((x) => x.id === groupId);
+    if (!g) return;
+    const remembered = lastTabs[g.id];
+    const target = g.tabs.some((t) => t.id === remembered) ? remembered : g.tabs[0].id;
+    setTab(target);
+  }
 
   return (
     <div className="app">
       <ConnectionBanner />
       <Topbar />
       <div className="shell">
-        <Sidebar activeTab={activeTab} onSelect={setActiveTab} />
-        <main className="content">
-          <AnimatePresence mode="wait">
-            <motion.div
-              key={current.id}
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -6 }}
-              transition={{ duration: 0.15 }}
-            >
-              {Port ? <Port /> : <Placeholder title={current.label} />}
-            </motion.div>
-          </AnimatePresence>
-        </main>
+        <Sidebar activeGroupId={group.id} onGroup={setGroup} onTab={setTab} />
+        <div className="main-col">
+          <SubNav group={group} activeTab={activeTab} onTab={setTab} />
+          <main className="content">
+            <AnimatePresence mode="wait">
+              <motion.div
+                key={current.id}
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.15 }}
+              >
+                {Port ? <Port /> : <Placeholder title={current.label} />}
+              </motion.div>
+            </AnimatePresence>
+          </main>
+        </div>
       </div>
     </div>
   );

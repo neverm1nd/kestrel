@@ -116,7 +116,8 @@ export default function Overview({ onNavigate }) {
   const vix = vixLive ?? (isNum(view?.context?.vix) ? view.context.vix : null);
   const nifty = isNum(snap?.nifty_spot) && snap.nifty_spot > 0 ? snap.nifty_spot : null;
   const bnf = isNum(snap?.banknifty_spot) && snap.banknifty_spot > 0 ? snap.banknifty_spot : null;
-  const maxPain = isNum(vol?.max_pain) ? vol.max_pain : null;
+  // Persisted in the saved Day Trend view: the 09:20 straddle capture stores max pain inside vol.straddle.
+  const maxPain = isNum(straddle?.max_pain) ? straddle.max_pain : isNum(vol?.max_pain) ? vol.max_pain : null;
   const mpDist = nifty && maxPain ? ((nifty - maxPain) / maxPain) * 100 : null;
   const niftyExp = expiry?.expiries?.find((e) => e.underlying === 'NIFTY');
   const scan = nextScan(now);

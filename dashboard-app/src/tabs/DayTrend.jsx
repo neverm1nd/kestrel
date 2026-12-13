@@ -97,6 +97,15 @@ const LIVE_TIMEOUT_MS = 5000;
 const timed = (p) =>
   Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), LIVE_TIMEOUT_MS))]);
 
+// Minutes since midnight in India, for the pre-open check.
+function istMinutes() {
+  const parts = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date());
+  const h = Number(parts.find((x) => x.type === 'hour').value);
+  const m = Number(parts.find((x) => x.type === 'minute').value);
+  return h * 60 + m;
+}
+const MARKET_OPEN_MIN = 9 * 60 + 15;
+
 export default function DayTrend() {
   const [state, setState] = useState(null); // { factors, regime, context }
   const [refreshed, setRefreshed] = useState('');
@@ -196,7 +205,12 @@ export default function DayTrend() {
             ? longB > shortB ? 1 : -1
             : 0;
     // Factor 7 combines the outlier vote with the heavyweight breadth vote.
-    const oiCombined = [oiVote, brVote].filter((v) => v !== null);
+    // Pre-open (before 09:15 IST), or no intraday OI change anywhere: the factor is not voting.
+    // It drops out of the vote and the remaining factors re-normalise. It is not counted as neutral.
+    const brRows = breadth?.rows || [];
+    const oiDeltas = [...oiRows.map((r) => r.oi_change_pct), ...brRows.map((r) => r.oi_pct)].filter(isNum);
+    const preOpen = istMinutes() < MARKET_OPEN_MIN || (oiDeltas.length > 0 && oiDeltas.every((v) => v === 0));
+    const oiCombined = preOpen ? [] : [oiVote, brVote].filter((v) => v !== null);
 
     const list = [
       {
@@ -254,11 +268,12 @@ export default function DayTrend() {
       {
         key: 'oi',
         name: 'OI outliers + heavyweight breadth',
-        reading:
-          (oiRows.length ? `${longB} long · ${shortB} short outliers` : 'outliers not scanned yet') +
-          (brScore === null
-            ? ' · heavyweights not scanned yet'
-            : ` · heavyweights ${signed(brScore, 2)}`),
+        reading: preOpen
+          ? 'Pre-open: excluded from the vote until OI moves'
+          : (oiRows.length ? `${longB} long · ${shortB} short outliers` : 'outliers not scanned yet') +
+            (brScore === null
+              ? ' · heavyweights not scanned yet'
+              : ` · heavyweights ${signed(brScore, 2)}`),
         // Outliers need at least 3, and 60% must agree. Breadth needs 6 of the 10 heavyweights.
         vote: oiCombined.length ? avg(oiCombined) : null,
         action: 'scan',
@@ -382,7 +397,7 @@ export default function DayTrend() {
 
       <Panel title="Volatility edge">
         <div className="metric-grid four">
-          <Metric label="IV (India VIX)" value={isNum(vol?.iv) ? vol.iv.toFixed(2) : '--'} sub="30-day implied" />
+          <Metric label="IV (India VIX)" value={isNum(context?.vix) ? context.vix.toFixed(2) : '--'} sub="30-day implied, same reading as Day bias" />
           <Metric label="RV (NIFTY 30-day)" value={isNum(vol?.rv30) ? vol.rv30.toFixed(2) : '--'} sub="realised, annualised" />
           <Metric
             label="IV - RV"

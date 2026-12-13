@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { useStore } from '../store.jsx';
 import { Empty } from '../components/ui.jsx';
+import { fmtDate } from '../dates.js';
 
 const INDEX_PICKS = ['NIFTY', 'SENSEX', 'BANKNIFTY'];
 const REFRESH_MS = 20000;
@@ -42,7 +43,7 @@ export default function Expiries() {
     <div className="stack">
       <div className="toolbar">
         <span className="amber caps">Expiry Calendar</span>
-        {data && <span className="muted">as of {data.as_of}</span>}
+        {data && <span className="muted">as of {fmtDate(data.as_of)}</span>}
         <span className="grow" />
         <span className="dim">Next 3 months · resets at 00:00 IST</span>
       </div>
@@ -63,7 +64,7 @@ function ExpiryCard({ g }) {
   return (
     <div className={`expiry-card ${soon ? 'soon' : ''}`}>
       <div className="expiry-head">
-        <span className="expiry-date">{g.expiry}</span>
+        <span className="expiry-date">{fmtDate(g.expiry)}</span>
         <span className="muted">{g.weekday}</span>
         <span className={soon ? 'red-text' : 'cyan'}>{left}</span>
         <span className="grow" />

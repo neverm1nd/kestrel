@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { Panel, Empty, toneOf } from '../components/ui.jsx';
 import { useLiveTicks, LiveBadge } from '../live.jsx';
+import { fmtDate } from '../dates.js';
 
 const REFRESH_MS = 10000;
 
@@ -139,7 +140,7 @@ export default function Futures() {
                       <td className="num">{fmt(g.row.price)}</td>
                       <td className={`num ${toneOf(g.row.change_pct)}`}>{sgnFmt(g.row.change)}</td>
                       <td className={`num ${toneOf(g.row.change_pct)}`}>{pct(g.row.change_pct)}</td>
-                      <td className="num dim">{g.row.as_of}</td>
+                      <td className="num dim">{fmtDate(g.row.as_of)}</td>
                     </tr>
                   )
                 )}
@@ -224,7 +225,7 @@ export default function Futures() {
                       {r.name} <span className="dim">{r.exchange}</span>
                     </td>
                     <td className="num">
-                      {r.expiry} <span className="dim">{r.days_left}d</span>
+                      {fmtDate(r.expiry)} <span className="dim">{r.days_left}d</span>
                     </td>
                     <td className="num">{fmt(last)}</td>
                     <td className={`num ${toneOf(chg)}`}>{sgnFmt(chg)}</td>

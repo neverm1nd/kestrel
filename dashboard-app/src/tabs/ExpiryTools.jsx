@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { useStore } from '../store.jsx';
 import { Panel, Btn, Select } from '../components/ui.jsx';
+import { fmtDate } from '../dates.js';
 
 // Analysis only: nothing on this tab places an order.
 const xnum = (n) =>
@@ -75,7 +76,7 @@ function ExpiryView({ d }) {
   const readTone = d.read === 'RANGE-LEANING' ? 'green-text' : d.read === 'TREND-RISK' ? 'red-text' : 'amber';
   return (
     <>
-      <Row k="Expiry">{`${d.expiry} · ${d.days_left} day(s) left · as of ${d.as_of}`}</Row>
+      <Row k="Expiry">{`${fmtDate(d.expiry)} · ${d.days_left} day(s) left · as of ${fmtDate(d.as_of)}`}</Row>
       <Row k="Spot">{xnum(d.spot)}</Row>
       <Row k="Expected move (ATM straddle)">
         {em.straddle

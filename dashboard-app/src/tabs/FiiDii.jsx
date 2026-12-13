@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { useStore } from '../store.jsx';
 import { Panel, Metric, Empty, toneOf } from '../components/ui.jsx';
+import { fmtDate } from '../dates.js';
 
 const PERIODS = [
   ['day', 'Day on day', 'day_on_day', 'vs prev day'],
@@ -50,7 +51,7 @@ export default function FiiDii() {
         <span className="dim">₹ crore · cash market + F&amp;O positions</span>
       </div>
       <div className="muted tiny">
-        As of {board.as_of} · next auto-fetch {board.next_autofetch}
+        As of {fmtDate(board.as_of)} · next auto-fetch {fmtDate(board.next_autofetch)}
       </div>
       <FlowsBody board={board} period={period} setPeriod={setPeriod} />
     </div>
@@ -82,7 +83,7 @@ function FlowsBody({ board, period, setPeriod }) {
     [
       'FII index futures',
       f.days ? fmtSigned(f.fut_net) : '—',
-      f.days ? `${f.fut_bias} · ${f.latest_date}` : 'no F&O data yet',
+      f.days ? `${f.fut_bias} · ${fmtDate(f.latest_date)}` : 'no F&O data yet',
       f.days ? tone(f.fut_net) : 'neutral',
     ],
   ];
@@ -146,7 +147,7 @@ function FlowsBody({ board, period, setPeriod }) {
         </div>
       </Panel>
 
-      <Panel title={`FII F&O positioning${f.days ? ' · ' + f.latest_date : ''}`}>
+      <Panel title={`FII F&O positioning${f.days ? ' · ' + fmtDate(f.latest_date) : ''}`}>
         {fo ? (
           <>
             <div className="tile-grid">
@@ -174,7 +175,7 @@ function FlowsBody({ board, period, setPeriod }) {
         {recs.map((r) => (
           <div key={r.date}>
             <div className="flow-row">
-              <span className="muted">{r.date.slice(5)}</span>
+              <span className="muted">{fmtDate(r.date)}</span>
               <Track v={r.fii_net} pct={barPct(r.fii_net)} color="var(--cyan)" />
               <span className={`right ${tone(r.fii_net)}`}>FII {fmtCr(r.fii_net)}</span>
             </div>
@@ -254,7 +255,7 @@ function FlowsBody({ board, period, setPeriod }) {
                 const comb = r.fii_net + r.dii_net;
                 return (
                   <tr key={r.date}>
-                    <td>{r.date}</td>
+                    <td>{fmtDate(r.date)}</td>
                     <td className="num muted">{fmtN(r.fii_buy)}</td>
                     <td className="num muted">{fmtN(r.fii_sell)}</td>
                     <td className={`num ${tone(r.fii_net)}`}>{fmtCr(r.fii_net)}</td>

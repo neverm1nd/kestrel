@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { useStore } from '../store.jsx';
 import { Btn, Panel, toneOf } from '../components/ui.jsx';
+import { fmtDate } from '../dates.js';
 
 const SIG_LABEL = {
   long_buildup: 'Long Buildup',
@@ -178,9 +179,9 @@ export default function AIBacktest() {
       <div className="spike-bar">
         <span className="caps amber">OI Spike Scan</span>
         <span>From</span>
-        <input type="date" className="input small-input" value={spikeStart} onChange={(e) => setSpikeStart(e.target.value)} />
+        <input type="date" lang="en-US" className="input date-input" value={spikeStart} onChange={(e) => setSpikeStart(e.target.value)} />
         <span>To</span>
-        <input type="date" className="input small-input" value={spikeEnd} onChange={(e) => setSpikeEnd(e.target.value)} />
+        <input type="date" lang="en-US" className="input date-input" value={spikeEnd} onChange={(e) => setSpikeEnd(e.target.value)} />
         <Btn tone="amber" small onClick={runSpike} disabled={spikeBusy}>Run</Btn>
         <span className="muted tiny">{spikeStatus}</span>
       </div>
@@ -254,7 +255,7 @@ function Chart({ chart }) {
 
 function SingleDay({ c }) {
   return (
-    <Panel title={`Backtest: ${c.signal_date} → ${c.trade_date} (${c.total_stocks} stocks)`}>
+    <Panel title={`Backtest: ${fmtDate(c.signal_date)} → ${fmtDate(c.trade_date)} (${c.total_stocks} stocks)`}>
       {c.win_rates?.length > 0 && (
         <div className="signal-cards">
           {c.win_rates.map((wr) => (
@@ -334,7 +335,7 @@ function MultiDay({ c }) {
             <tbody>
               {c.per_day.map((day, i) => (
                 <tr key={i}>
-                  <td>{day.signal_date}</td>
+                  <td>{fmtDate(day.signal_date)}</td>
                   <td className="num muted">{day.total_stocks}</td>
                   {SIGNALS.map((sig) => {
                     const s = day[sig] || {};
@@ -360,7 +361,7 @@ function MultiDay({ c }) {
 function SpikeScan({ c }) {
   const maxRate = Math.max(1, ...c.slots.map((s) => s.spike_rate_pct));
   return (
-    <Panel title={`OI Spike Scan: ${c.start_date} to ${c.end_date} (30-min bars)`}>
+    <Panel title={`OI Spike Scan: ${fmtDate(c.start_date)} to ${fmtDate(c.end_date)} (30-min bars)`}>
       <div className="muted tiny" style={{ marginBottom: 10 }}>
         {c.stocks_scanned} stocks · {c.bars_evaluated} bars · <span className="strong">{c.spike_count} spikes</span> · rule:
         OI up ≥ max({c.settings.min_oi_chg_pct}%, {c.settings.spike_multiple}× stock's median bar move)
@@ -406,7 +407,7 @@ function SpikeScan({ c }) {
       <div className="day-chips">
         {c.daily.map((d, i) => (
           <div className="day-chip" key={i}>
-            <div className="muted">{d.date}</div>
+            <div className="muted">{fmtDate(d.date)}</div>
             <div className="strong">{d.spikes}</div>
           </div>
         ))}
@@ -430,7 +431,7 @@ function SpikeScan({ c }) {
               {c.top_spikes.slice(0, 25).map((m, i) => (
                 <tr key={i}>
                   <td>{m.symbol}</td>
-                  <td className="muted">{m.date}</td>
+                  <td className="muted">{fmtDate(m.date)}</td>
                   <td className="muted">{m.time}</td>
                   <td className="num amber">+{m.oi_chg_pct}%</td>
                   <td className={`num ${toneOf(m.price_chg_pct)}`}>

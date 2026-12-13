@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { Panel } from '../components/ui.jsx';
+import { fmtDate } from '../dates.js';
 
 export default function Holidays() {
   const [data, setData] = useState(null);
@@ -42,7 +43,7 @@ export default function Holidays() {
               <tbody>
                 {data.holidays.map((h) => (
                   <tr key={h.date + h.name} className={h.date < today ? 'past' : ''}>
-                    <td className="nowrap">{h.date}</td>
+                    <td className="nowrap">{fmtDate(h.date)}</td>
                     <td>{new Date(h.date + 'T00:00:00').toLocaleDateString('en-US', { weekday: 'short' })}</td>
                     <td className="strong">{h.name}</td>
                     <td>{h.nse_bse}</td>

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { Panel, Btn, Badge, DataTable, Empty, Select, money, toneOf } from '../components/ui.jsx';
+import { fmtDate } from '../dates.js';
 
 const STRATEGIES = [
   ['', 'All Strategies'],
@@ -54,7 +55,7 @@ export default function Journal() {
           ) : (
             <DataTable
               columns={[
-                { key: 'trade_date', label: 'Date', render: (t) => t.trade_date || '--' },
+                { key: 'trade_date', label: 'Date', render: (t) => fmtDate(t.trade_date) },
                 { key: 'underlying', label: 'Underlying', render: (t) => t.underlying || '--' },
                 { key: 'strategy', label: 'Strategy', render: (t) => (t.strategy || '').replace(/_/g, ' ') },
                 { key: 'regime_at_entry', label: 'Regime', render: (t) => t.regime_at_entry || '--' },

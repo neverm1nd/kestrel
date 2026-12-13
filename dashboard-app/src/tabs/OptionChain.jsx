@@ -3,6 +3,7 @@ import { api } from '../api.js';
 import { useStore } from '../store.jsx';
 import { Btn, Empty, Select } from '../components/ui.jsx';
 import { useLiveTicks, LiveBadge } from '../live.jsx';
+import { fmtDate } from '../dates.js';
 
 const UNDERLYINGS = [
   ['NIFTY', 'NIFTY 50'],
@@ -94,8 +95,8 @@ export default function OptionChain() {
         <Select
           value={expiry}
           onChange={setExpiry}
-          options={dates.map((g) => [g.expiry, `${g.expiry} (${g.weekday}, ${g.days_left}d)`])}
-          className="input"
+          options={dates.map((g) => [g.expiry, `${fmtDate(g.expiry)} (${g.weekday}, ${g.days_left}d)`])}
+          className="input date-select"
         />
         <Btn tone="amber" small onClick={() => setTick((t) => t + 1)}>Refresh</Btn>
         <span className="grow" />
@@ -109,7 +110,7 @@ export default function OptionChain() {
             <span className="amber caps">{chain.underlying}</span>
             <span className="spot">{fmtN(chain.spot)}</span>
             <span>
-              Expiry {chain.expiry} · {chain.days_left} day{chain.days_left === 1 ? '' : 's'} left · ATM {fmtN(chain.atm)}
+              Expiry {fmtDate(chain.expiry)} · {chain.days_left} day{chain.days_left === 1 ? '' : 's'} left · ATM {fmtN(chain.atm)}
             </span>
           </>
         ) : (

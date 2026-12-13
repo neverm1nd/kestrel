@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { Panel, Empty } from '../components/ui.jsx';
+import { fmtDate } from '../dates.js';
 
 const FILTERS = [
   ['all', 'All'],
@@ -126,7 +127,7 @@ export default function Markets() {
                 {upcoming.map((e, i) => (
                   <tr key={i}>
                     <td className="nowrap">
-                      {String(e.date).slice(0, 10)} {e.time || ''}
+                      {fmtDate(String(e.date).slice(0, 10))} {e.time || ''}
                     </td>
                     <td className="muted">{e.country}</td>
                     <td>
@@ -165,8 +166,8 @@ export default function Markets() {
                 <div className="grow-min">
                   <a href={i.link} target="_blank" rel="noopener noreferrer">{i.title}</a>
                   <div className="dim tiny">
-                    {i.source} · {i.ts ? new Date(i.ts).toLocaleString('en-IN', {
-                      timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit',
+                    {i.source} · {i.ts ? new Date(i.ts).toLocaleString('en-US', {
+                      timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
                     }) : ''}
                   </div>
                 </div>

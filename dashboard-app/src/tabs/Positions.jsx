@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { useStore } from '../store.jsx';
 import { Panel, Btn, Badge, DataTable, Empty, Metric, money, signedMoney, toneOf } from '../components/ui.jsx';
+import { fmtDate } from '../dates.js';
 
 const RISK_MS = 600000;
 const ACCOUNT_MS = 30000;
@@ -318,7 +319,7 @@ function AccountView({ a }) {
   const periods = ['week', 'month', 'ytd'];
   return (
     <>
-      <div className="muted" style={{ marginBottom: 8 }}>Account · as of {a.as_of}</div>
+      <div className="muted" style={{ marginBottom: 8 }}>Account · as of {fmtDate(a.as_of)}</div>
       <div className="tile-grid">
         {tile('Account value', rupees(a.account_value))}
         {tile('Cash available', rupees(a.cash_available))}
@@ -331,7 +332,7 @@ function AccountView({ a }) {
         {periods.map((k) => {
           const p = a.pnl[k];
           const label = k === 'ytd' ? 'YTD' : k.charAt(0).toUpperCase() + k.slice(1);
-          return tile(label, '₹ ' + signedMoney(p.pnl), toneOf(p.pnl), `${p.trades} trades · since ${p.since}`);
+          return tile(label, '₹ ' + signedMoney(p.pnl), toneOf(p.pnl), `${p.trades} trades · since ${fmtDate(p.since)}`);
         })}
       </div>
       <div className="fine-print">

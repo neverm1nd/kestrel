@@ -4,8 +4,8 @@ import { useStore } from '../store.jsx';
 function clockParts(now) {
   return {
     time: now.toLocaleTimeString('en-IN', { hour12: false, timeZone: 'Asia/Kolkata' }),
-    date: now.toLocaleDateString('en-IN', {
-      weekday: 'short', day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata',
+    date: now.toLocaleDateString('en-US', {
+      weekday: 'short', month: '2-digit', day: '2-digit', year: 'numeric', timeZone: 'Asia/Kolkata',
     }),
   };
 }

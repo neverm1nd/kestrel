@@ -1008,6 +1008,18 @@ def _kite_day_pnl():
 risk_mgr.live_pnl_provider = _kite_day_pnl
 
 
+def _kite_available_capital():
+    """Kite's available cash for trading (live_balance), or None when Kite is not connected."""
+    if not kite_auth or not kite_auth.is_authenticated:
+        return None
+    eq = (kite_auth.get_kite().margins() or {}).get("equity") or {}
+    v = (eq.get("available") or {}).get("live_balance")
+    return float(v) if v else None
+
+
+risk_mgr.live_capital_provider = _kite_available_capital
+
+
 class DailyLossLimit(BaseModel):
     max_daily_loss_inr: float
 

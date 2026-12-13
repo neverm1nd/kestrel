@@ -52,7 +52,7 @@ const voteTone = (v) => (v === null ? 'dim' : v > 0 ? 'up' : v < 0 ? 'down' : 'n
 const fmtPts = (x) => (isNum(x) ? x.toLocaleString('en-IN', { maximumFractionDigits: 0 }) : '--');
 
 // Strategy regime from the bias score and IV minus RV (vol points). Gaps have no tag.
-const TAG_BAND = 0.35; // |bias| at or above this is a directional call
+const TAG_BAND = 0.25; // |bias| at or above this is a directional call (same as LEAN: no dead zone)
 const SPREAD_SELL = 1.5; // IV - RV must exceed this to sell premium with no bias
 export function regimeTag(score, spread) {
   if (score === null || spread === null) return null;

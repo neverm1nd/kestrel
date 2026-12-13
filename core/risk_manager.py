@@ -51,6 +51,7 @@ class RiskManager:
         self._risk = self._config["risk"]
         self._capital = self._config["account"]["capital_allocated"]
         self.live_pnl_provider = None  # set by the app: returns Kite's day P&L, or None
+        self.live_capital_provider = None  # set by the app: returns Kite's available margin, or None
         self._pct = {k: float(v) for k, v in (self._risk.get("loss_limits_pct") or {}).items()}
         self.limit_basis: dict[str, float] = {}
         if OVERRIDE_FILE.exists():
@@ -379,6 +380,16 @@ class RiskManager:
             checks.append({"rule": "Size step-down", "passed": True, "value": disc["size_reason"],
                            "limit": "", "warning": "Risk per trade reduced: narrower spreads only"})
 
+        # 7b. Loss-streak pause: N losing trades in a row pause new proposals for H hours from the last loss.
+        streak_until = self.streak_status()
+        checks.append({"rule": "Loss-streak pause", "passed": streak_until is None,
+                       "value": "paused until " + streak_until.strftime("%d-%b %H:%M") if streak_until else "none",
+                       "limit": f"{self._streak_cfg()[0]} losses in a row"})
+        if streak_until:
+            blocked = True
+            reason = reason or (f"Loss-streak pause: {self._streak_cfg()[0]} losing trades in a row. "
+                                f"New proposals paused until {streak_until.strftime('%d-%b %H:%M')}.")
+
         # 8. Market hours: new entries only. Stop-loss, targets and manual exits never pass through this gate.
         now = datetime.now()
         mins = now.hour * 60 + now.minute
@@ -703,6 +714,69 @@ class RiskManager:
         """Trades closed earlier this week (by exit date) plus today's P&L (Kite's, when connected)."""
         monday = (datetime.now() - timedelta(days=datetime.now().weekday())).strftime("%Y-%m-%d")
         return self._closed_pnl_between(monday, self._today()) + self._get_daily_pnl()
+
+    # ── Capital, sizing and the loss-streak pause ────────────────
+
+    def effective_capital(self) -> float:
+        """Capital the rules size against. In live_kite_margin mode: Kite's available margin, capped at
+        max_allocated_capital. If Kite is not connected, the configured capital (the smaller figure)."""
+        cfg = float(self._config["account"]["capital_allocated"])
+        if self._risk.get("capital_mode") != "live_kite_margin":
+            return cfg
+        cap = float(self._risk.get("max_allocated_capital", cfg))
+        live = None
+        if self.live_capital_provider:
+            try:
+                live = self.live_capital_provider()
+            except Exception:
+                live = None
+        base = live if live and live > 0 else cfg
+        return min(base, cap)
+
+    def monthly_drawdown_pct(self) -> float:
+        """This month's loss as a percent of capital. Measured against the effective capital; the
+        month's starting figure is not stored yet."""
+        from scanner import risk_scaling as rs
+        return rs.monthly_drawdown_pct(self._get_monthly_pnl(), self.effective_capital())
+
+    def max_risk_per_trade_inr(self) -> float:
+        """Max loss per new trade: base_risk_pct of capital, or scaled_risk_pct while the month is down more
+        than drawdown_scale_at_pct. In config mode, the fixed INR cap."""
+        if self._risk.get("capital_mode") != "live_kite_margin":
+            return float(self._risk.get("max_risk_per_trade_inr", 10000))
+        from scanner import risk_scaling as rs
+        pct = rs.risk_pct(self.monthly_drawdown_pct(),
+                          base=float(self._risk.get("base_risk_pct", rs.BASE_RISK_PCT)),
+                          scaled=float(self._risk.get("scaled_risk_pct", rs.SCALED_RISK_PCT)),
+                          at=float(self._risk.get("drawdown_scale_at_pct", rs.DD_SCALE_AT)))
+        return self.effective_capital() * pct / 100
+
+    def _streak_cfg(self) -> tuple[int, int]:
+        cfg = self._risk.get("loss_streak_pause") or {}
+        return int(cfg.get("streak", 3)), int(cfg.get("hours", 24))
+
+    def _closed_trades(self, limit: int = 20) -> list[tuple[datetime, float]]:
+        """Recent closed trades from the journal: (exit time, net P&L), newest last."""
+        conn = db_connect(DB_PATH)
+        try:
+            rows = conn.execute(
+                "SELECT exit_ts, pnl_net FROM trades WHERE status = 'exited' AND exit_ts IS NOT NULL "
+                "AND exit_ts != '' ORDER BY exit_ts DESC LIMIT ?", (limit,)).fetchall()
+        finally:
+            conn.close()
+        out = []
+        for ts, pnl in rows:
+            try:
+                out.append((datetime.fromisoformat(str(ts)), float(pnl or 0)))
+            except ValueError:
+                continue
+        return sorted(out, key=lambda t: t[0])
+
+    def streak_status(self) -> datetime | None:
+        """When the loss-streak pause ends, or None if no pause is on."""
+        from scanner import risk_scaling as rs
+        streak, hours = self._streak_cfg()
+        return rs.streak_pause_until(self._closed_trades(), datetime.now(), streak=streak, hours=hours)
 
     def _get_monthly_pnl(self) -> float:
         first = datetime.now().replace(day=1).strftime("%Y-%m-%d")

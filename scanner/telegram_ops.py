@@ -645,6 +645,19 @@ def _watch(bot: _Bot) -> None:
             if risk._lock_active() and f"{day}-lock" not in _sent_today:
                 _sent_today.add(f"{day}-lock")
                 bot.send("Daily loss lock engaged. New entries blocked for today. Exits still allowed.")
+            until = risk.streak_status() if hasattr(risk, "streak_status") else None
+            if until and f"{day}-streak" not in _sent_today:
+                _sent_today.add(f"{day}-streak")
+                bot.send(f"Loss-streak pause: the last losing trades in a row hit the limit. New proposals are "
+                         f"paused until {until:%d-%b %H:%M}. Exits still run.")
+            if _market_hours(now):
+                # Automatic profit-lock and gamma exits: every minute in market hours.
+                try:
+                    from scanner import risk_exit_monitor
+                    om = _ctx["order_mgr"]() if callable(_ctx["order_mgr"]) else _ctx["order_mgr"]
+                    risk_exit_monitor.tick(_kite(), om, bot.send, now)
+                except Exception as e:
+                    logger.warning(f"Risk exit monitor: {e}")
             if _market_hours(now) or engine_slot_due(now):
                 # The hourly P&L/limit lines now ride on the hourly health message (connection_watch).
                 _engine_check(bot)

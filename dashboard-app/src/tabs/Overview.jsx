@@ -184,7 +184,7 @@ export default function Overview({ onNavigate }) {
           <div className="metric-label">NIFTY 50</div>
           <div className="metric-value">{nifty ? nifty.toLocaleString('en-IN') : '--'}</div>
           <div className={`metric-sub ${pnlClass(snap?.nifty_change_pct)}`}>{pct(snap?.nifty_change_pct)}</div>
-          <div className="muted tiny">vs max pain {pct(mpDist)} · VWAP not in feed</div>
+          <div className="muted tiny">Max pain {maxPain ? maxPain.toLocaleString('en-IN') : '--'} ({pct(mpDist)}) · VWAP not in feed</div>
         </section>
         <section className="metric">
           <div className="metric-label">BANK NIFTY</div>

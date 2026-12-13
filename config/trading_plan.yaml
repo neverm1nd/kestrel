@@ -134,7 +134,22 @@ strategies:
 risk:
   # === Per-Trade Risk ===
   max_risk_per_trade_pct: 2          # Max 2% of capital per trade
-  max_risk_per_trade_inr: 10000      # Hard INR cap per trade
+  max_risk_per_trade_inr: 10000      # Hard INR cap per trade (used when capital_mode is "config")
+
+  # === Capital and sizing (core/risk_manager.py, scanner/risk_scaling.py) ===
+  capital_mode: "live_kite_margin"   # live_kite_margin: size on Kite's available margin, capped below.
+                                     # config: size on account.capital_allocated.
+  max_allocated_capital: 6000000     # Rs 60L: the most capital the rules will size against
+  base_risk_pct: 1.0                 # % of capital at risk per trade
+  scaled_risk_pct: 0.5               # used while this month's loss is above drawdown_scale_at_pct
+  drawdown_scale_at_pct: 2.0         # % of the capital the month started with
+  loss_streak_pause:
+    streak: 3                        # this many losing trades in a row ...
+    hours: 24                        # ... pause new proposals for this long from the last loss
+
+  # === Automatic risk exits (scanner/risk_exit_monitor.py) ===
+  risk_exits:
+    enabled: true                    # profit lock and gamma guard close positions automatically
   entry_after: "09:30"               # No new entries before this time (IST). Was 11:00; 9:30 picks need it.
 
   # === Loss limits as % of the account ===

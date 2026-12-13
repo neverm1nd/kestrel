@@ -19,7 +19,10 @@ class TagTests(unittest.TestCase):
         self.assertEqual(playbook.strategy_tag(0.3, 0.5), playbook.CREDIT)
         self.assertEqual(playbook.strategy_tag(-0.4, -1.0), playbook.DEBIT)
         self.assertEqual(playbook.strategy_tag(0.1, -1.0), playbook.CHOP)
-        self.assertIsNone(playbook.strategy_tag(0.3, -1.0))  # gap between rules
+        # 0.25 to 0.35 with IV - RV at or below 0 used to fall in a gap. Now it is DEBIT.
+        self.assertEqual(playbook.strategy_tag(0.3, -1.0), playbook.DEBIT)
+        self.assertEqual(playbook.strategy_tag(-0.27, 0.0), playbook.DEBIT)
+        self.assertEqual(playbook.strategy_tag(0.3, 0.5), playbook.CREDIT)
         self.assertIsNone(playbook.strategy_tag(None, 1.0))
 
 

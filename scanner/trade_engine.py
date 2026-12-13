@@ -572,7 +572,10 @@ def suggest(kite, order_mgr, risk, name: str, expiry: date, create: bool = False
     if result["verdict"] != "SUGGEST":
         return result
 
-    max_risk = getattr(risk, "_risk", {}).get("max_risk_per_trade_inr", DEFAULT_MAX_RISK_INR)
+    if hasattr(risk, "max_risk_per_trade_inr"):
+        max_risk = risk.max_risk_per_trade_inr()      # capital mode and drawdown scaling (core/risk_manager.py)
+    else:
+        max_risk = getattr(risk, "_risk", {}).get("max_risk_per_trade_inr", DEFAULT_MAX_RISK_INR)
     if expiry_mode:
         max_risk = EXPIRY_MAX_RISK_PER_LOT
     elif dte in SHORT_DTE:

@@ -3,7 +3,7 @@
 The engine uses the tag to pick its checklist: DEBIT / DIRECTIONAL and the credit-side tags each get their own.
 """
 LEAN = 0.25          # |bias| at or above this is a lean
-TAG_BAND = 0.35      # |bias| at or above this is a directional call
+TAG_BAND = 0.25      # |bias| at or above this is a directional call (same as LEAN: no dead zone)
 SPREAD_SELL = 1.5    # IV - RV above this sells premium with no bias
 
 DEBIT = "DEBIT / DIRECTIONAL"

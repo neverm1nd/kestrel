@@ -72,3 +72,46 @@ def partial_action(hedge_filled: bool, short_filled: bool) -> str | None:
     if hedge_filled and not short_filled:
         return "alert_force_or_square_hedge"
     return None
+
+
+# ---- Execution window, VIX spike guard, freeze-quantity slicing -------------------------------------
+
+EXEC_START_MIN = 9 * 60 + 25     # 09:25 IST: no Telegram OK before this
+EXEC_END_MIN = 15 * 60 + 15      # 15:15 IST: no Telegram OK after this
+VIX_SPIKE_PCT = 8.0              # intraday India VIX up this much blocks new short premium
+SHORT_PREMIUM = {"credit_spread", "iron_condor"}
+FREEZE_QTY = {"NIFTY": 1800, "BANKNIFTY": 600}   # NSE freeze quantity per order, in units
+
+
+def in_execution_window(minutes: int) -> bool:
+    """True from 09:25 to 15:15 IST inclusive, given minutes since midnight."""
+    return EXEC_START_MIN <= minutes <= EXEC_END_MIN
+
+
+def vix_change_pct(last: float | None, prev_close: float | None) -> float | None:
+    """India VIX change on the day, in percent. None if either price is missing."""
+    if not last or not prev_close or prev_close <= 0:
+        return None
+    return (last - prev_close) / prev_close * 100
+
+
+def short_premium_blocked(strategy: str, vix_chg: float | None) -> bool:
+    """A new short-premium proposal is blocked when VIX is up 8% or more on the day. Unknown VIX blocks too."""
+    if strategy not in SHORT_PREMIUM:
+        return False
+    return vix_chg is None or vix_chg >= VIX_SPIKE_PCT
+
+
+def freeze_qty(underlying: str) -> int | None:
+    return FREEZE_QTY.get(underlying.upper())
+
+
+def slice_batches(qty: int, freeze: int | None) -> list[int]:
+    """Split an order quantity into chunks no bigger than the freeze quantity. Whole lots are kept intact
+    only if the freeze is a multiple of the lot size (it is for these indices)."""
+    if qty <= 0:
+        return []
+    if not freeze or qty <= freeze:
+        return [qty]
+    full, rest = divmod(qty, freeze)
+    return [freeze] * full + ([rest] if rest else [])

@@ -15,6 +15,7 @@ import logging
 import math
 from datetime import date, datetime, timedelta
 
+from scanner import playbook
 from scanner.fii_dii import fo_analyse, load_fo_records
 from scanner.market_feed import fetch_global_markets, fetch_upcoming
 from scanner.options_chain import _instruments, build_chain, now_ist, today_ist
@@ -23,14 +24,18 @@ logger = logging.getLogger(__name__)
 
 MIN_CHECKS_PASSED = 5          # out of applicable checks
 MIN_DIRECTIONAL = 2            # of the 3 directional checks (max pain, PCR, FII futures) for the chosen side
-MIN_DAYS_TO_EXPIRY = 3         # no new short-premium trades in the final days
+SHORT_DTE = (1, 2)              # 1-2 DTE: allowed at half size with wider wall buffers
+WALL_BUFFER = 0.005             # spot must sit this far inside an OI wall
+WALL_BUFFER_SHORT_DTE = 0.01    # 1-2 DTE
+DEBIT_MAX_IVP = 60              # debit setups: options not overpriced below this IV percentile
+CREDIT_MIN_IVP = 45             # credit / premium setups: IV percentile at or above this
 EVENT_WINDOW_DAYS = 1          # high-impact events today or tomorrow block trading
-PREMIUM_MIN_IV_PCTL = 50       # IV percentile needed to sell premium
+PREMIUM_MIN_IV_PCTL = 50       # default checklist: IV percentile needed to sell premium
 US_RALLY_LIMIT_PCT = 1.0       # S&P 500 overnight move against the trade beyond this fails the check
 SPREAD_STEPS = 2               # protective leg sits this many strikes beyond the short strike
 DEFAULT_MAX_RISK_INR = 10000
 EXPIRY_MAX_RISK_PER_LOT = 5000   # expiry-day proposals: max loss per lot
-EXPIRY_CUTOFF_MINUTES = 14 * 60 + 30   # no expiry-day entries after 14:30 IST
+EXPIRY_CUTOFF_MINUTES = 13 * 60 + 30   # no 0 DTE entries after 13:30 IST
 
 
 def _item(name: str, passed, value: str, hard: bool = False) -> dict:
@@ -38,15 +43,37 @@ def _item(name: str, passed, value: str, hard: bool = False) -> dict:
 
 
 def _side_checks(d: dict, side: str) -> list:
-    """The checklist for one direction. The bullish list mirrors the bearish one item by item."""
+    """The checklist for one direction. The bullish list mirrors the bearish one item by item.
+    The strategy tag picks the middle items: DEBIT / DIRECTIONAL checks bias alignment and IVP below 60;
+    SELL PREMIUM / CREDIT SPREADS check IVP at or above 45 and spot inside the OI walls. With no tag, the
+    default list runs (max pain and IVP at or above 50)."""
     spot, mp, pcr = d.get("spot"), d.get("max_pain"), d.get("pcr")
     fut5, ivp, us, dte = d.get("fii_fut_5d"), d.get("iv_percentile"), d.get("us_change_pct"), d.get("days_to_expiry")
+    tag, bias = d.get("tag"), d.get("bias")
+    buf = d.get("wall_buffer", WALL_BUFFER)
+    debit = tag == playbook.DEBIT
+    credit = tag in (playbook.SELL, playbook.CREDIT)
+    call_w, put_w = d.get("call_wall"), d.get("put_wall")
+    inside_walls = (None if not (spot and call_w and put_w)
+                    else put_w < spot * (1 - buf) and call_w > spot * (1 + buf))
+
     if side == "bear":
-        wall = d.get("call_wall")
+        wall = call_w
         directional = [
-            _item("Call wall above spot", None if not (spot and wall) else wall > spot * 1.005,
+            _item("Call wall above spot", None if not (spot and wall) else wall > spot * (1 + buf),
                   f"wall {wall} vs spot {spot}", hard=True),
-            _item("Spot at or above max pain", None if not (spot and mp) else spot >= mp, f"spot {spot} vs max pain {mp}"),
+        ]
+        if debit:
+            mid = _item("Bias aligned: bearish (score at or below -0.25)",
+                        None if bias is None else bias <= -playbook.LEAN, f"bias {bias}")
+        elif credit:
+            mid = _item("Spot safely inside call and put OI walls", inside_walls,
+                        f"call wall {call_w}, put wall {put_w}, spot {spot}")
+        else:
+            mid = _item("Spot at or above max pain", None if not (spot and mp) else spot >= mp,
+                        f"spot {spot} vs max pain {mp}")
+        directional += [
+            mid,
             _item("PCR below 1.0 (call-heavy OI)", None if pcr is None else pcr < 1.0, f"PCR {pcr}"),
             _item("FII index futures 5-day change negative", None if fut5 is None else fut5 < 0,
                   f"5-day change {fut5} contracts"),
@@ -54,11 +81,22 @@ def _side_checks(d: dict, side: str) -> list:
         us_item = _item("US overnight not rallying above +1%", None if us is None else us < US_RALLY_LIMIT_PCT,
                         f"S&P 500 {us}%" if us is not None else "unavailable")
     else:
-        wall = d.get("put_wall")
+        wall = put_w
         directional = [
-            _item("Put wall below spot", None if not (spot and wall) else wall < spot * 0.995,
+            _item("Put wall below spot", None if not (spot and wall) else wall < spot * (1 - buf),
                   f"wall {wall} vs spot {spot}", hard=True),
-            _item("Spot at or below max pain", None if not (spot and mp) else spot <= mp, f"spot {spot} vs max pain {mp}"),
+        ]
+        if debit:
+            mid = _item("Bias aligned: bullish (score at or above +0.25)",
+                        None if bias is None else bias >= playbook.LEAN, f"bias {bias}")
+        elif credit:
+            mid = _item("Spot safely inside call and put OI walls", inside_walls,
+                        f"call wall {call_w}, put wall {put_w}, spot {spot}")
+        else:
+            mid = _item("Spot at or below max pain", None if not (spot and mp) else spot <= mp,
+                        f"spot {spot} vs max pain {mp}")
+        directional += [
+            mid,
             _item("PCR above 1.0 (put-heavy OI)", None if pcr is None else pcr > 1.0, f"PCR {pcr}"),
             _item("FII index futures 5-day change positive", None if fut5 is None else fut5 > 0,
                   f"5-day change {fut5} contracts"),
@@ -67,20 +105,36 @@ def _side_checks(d: dict, side: str) -> list:
                         f"S&P 500 {us}%" if us is not None else "unavailable")
     for c in directional[1:]:
         c["directional"] = True
+
+    if debit:
+        ivp_item = _item(f"IV percentile below {DEBIT_MAX_IVP} (options not overpriced)",
+                         None if ivp is None else ivp < DEBIT_MAX_IVP, f"IV percentile {ivp}")
+    elif credit:
+        ivp_item = _item(f"IV percentile at or above {CREDIT_MIN_IVP} (premium rich)",
+                         None if ivp is None else ivp >= CREDIT_MIN_IVP, f"IV percentile {ivp}")
+    else:
+        ivp_item = _item("IV percentile at or above 50 (premium rich)",
+                         None if ivp is None else ivp >= PREMIUM_MIN_IV_PCTL, f"IV percentile {ivp}")
+
+    if d.get("expiry_mode"):
+        dte_item = _item("Expiry day", None if dte is None else dte == 0, f"{dte} days left", hard=True)
+    elif dte is None:
+        dte_item = _item("Days to expiry known", None, "unknown", hard=True)
+    elif dte in SHORT_DTE:
+        dte_item = _item(f"{dte} days to expiry: half size, wider wall buffer", True, f"{dte} days left")
+    else:
+        dte_item = _item("Days to expiry: 3 or more", dte >= 3, f"{dte} days left")
+
     checks = directional + [
-        _item("IV percentile at or above 50 (premium rich)",
-              None if ivp is None else ivp >= PREMIUM_MIN_IV_PCTL, f"IV percentile {ivp}"),
+        ivp_item,
         _item("No high-impact event today or tomorrow",
               not d.get("event_risk", True),
               "event risk unknown" if d.get("event_risk") is None else
               ("event inside window" if d.get("event_risk") else "clear"),
               hard=True),
         us_item,
-        (_item("Expiry day", None if dte is None else dte == 0, f"{dte} days left", hard=True)
-         if d.get("expiry_mode") else
-         _item(f"At least {MIN_DAYS_TO_EXPIRY} days to expiry",
-               None if dte is None else dte >= MIN_DAYS_TO_EXPIRY, f"{dte} days left", hard=True)),
-        (_item("Entry before 14:30 IST", d.get("minutes_now", 0) < EXPIRY_CUTOFF_MINUTES,
+        dte_item,
+        (_item("Entry before 13:30 IST", d.get("minutes_now", 0) < EXPIRY_CUTOFF_MINUTES,
                f"now {d.get('minutes_now', 0) // 60:02d}:{d.get('minutes_now', 0) % 60:02d}", hard=True)
          if d.get("expiry_mode") else None),
         _item("Daily loss limit not hit", d.get("risk_ok", False), d.get("risk_reason", ""), hard=True),
@@ -242,6 +296,16 @@ def _india_vix(kite) -> float | None:
     except Exception as e:
         logger.warning(f"VIX quote failed: {e}")
         return None
+
+
+def _india_vix_quote(kite) -> tuple[float | None, float | None]:
+    """(last, previous close) for India VIX, for the intraday change. (None, None) if unavailable."""
+    try:
+        q = next(iter(kite.quote([VIX_SYMBOL]).values()), {})
+        return q.get("last_price"), (q.get("ohlc") or {}).get("close")
+    except Exception as e:
+        logger.warning(f"VIX quote failed: {e}")
+        return None, None
 
 
 def _intraday_for(kite, name: str, today: date) -> dict:
@@ -456,7 +520,7 @@ def _suggest_expiry(kite, order_mgr, risk, name: str, expiry: date, chain: dict,
 
 
 def suggest(kite, order_mgr, risk, name: str, expiry: date, create: bool = False,
-            expiry_mode: bool = False, order_style: str = "mixed") -> dict:
+            expiry_mode: bool = False, order_style: str = "mixed", bias: float | None = None) -> dict:
     """Gather live inputs, score the checklist, and optionally create a proposal."""
     chain = build_chain(kite, name, expiry, window=12)
     if "error" in chain:
@@ -474,12 +538,28 @@ def suggest(kite, order_mgr, risk, name: str, expiry: date, create: bool = False
     rc = risk.can_trade()
     today = today_ist()
 
+    # IV percentile and VIX come from the same source as Day Trend, so the engine never sees None.
+    from scanner.volatility_edge import vol_edge
+    try:
+        vol = vol_edge()
+    except Exception as e:
+        logger.warning(f"Volatility edge unavailable for the checklist: {e}")
+        vol = {}
+    chain_ivp = (chain.get("iv_percentile") or {}).get("percentile")
+    ivp = vol.get("ivp") if vol.get("ivp") is not None else chain_ivp
+    live_vix = _india_vix(kite)
+    vix = live_vix if live_vix and live_vix > 0 else vol.get("iv")
+    dte = chain.get("days_left")
+    tag = playbook.strategy_tag(bias, vol.get("iv_rv_spread"))
+    buf = WALL_BUFFER_SHORT_DTE if dte in SHORT_DTE else WALL_BUFFER
+
     data = {
         "spot": spot, "call_wall": wall, "put_wall": put_wall, "max_pain": chain.get("max_pain"),
         "pcr": chain.get("pcr"), "fii_fut_5d": fo.get("fut_change_5d"),
-        "iv_percentile": (chain.get("iv_percentile") or {}).get("percentile"),
+        "iv_percentile": ivp, "iv_rv_spread": vol.get("iv_rv_spread"), "vix": vix,
+        "bias": bias, "tag": tag, "wall_buffer": buf,
         "event_risk": _event_risk(today), "us_change_pct": _us_change(),
-        "days_to_expiry": chain.get("days_left"),
+        "days_to_expiry": dte,
         "expiry_mode": expiry_mode,
         "minutes_now": now_ist().hour * 60 + now_ist().minute,
         "risk_ok": rc.get("allowed", False), "risk_reason": rc.get("reason", ""),
@@ -495,6 +575,8 @@ def suggest(kite, order_mgr, risk, name: str, expiry: date, create: bool = False
     max_risk = getattr(risk, "_risk", {}).get("max_risk_per_trade_inr", DEFAULT_MAX_RISK_INR)
     if expiry_mode:
         max_risk = EXPIRY_MAX_RISK_PER_LOT
+    elif dte in SHORT_DTE:
+        max_risk = max_risk * 0.5   # 1-2 DTE: half size
     spread = build_spread(kite, name, expiry, chain, max_risk, max_lots=1 if expiry_mode else 99,
                           side=result["side"])
     if "error" in spread:
@@ -514,7 +596,7 @@ def suggest(kite, order_mgr, risk, name: str, expiry: date, create: bool = False
         proposal = order_mgr.create_proposal(
             underlying=name, strategy="credit_spread", legs=spread["legs"],
             regime="engine", direction=result["direction"], expiry=expiry.isoformat(),
-            spot=spot, vix=0.0, setup_reason=result["reason"],
+            spot=spot, vix=float(vix or 0.0), setup_reason=result["reason"],
             lot_size=spread["lot"], num_lots=spread["num_lots"],
             max_risk_inr=spread["max_loss_inr"],
         )

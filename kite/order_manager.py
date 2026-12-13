@@ -21,7 +21,7 @@ from pathlib import Path
 import threading
 import time
 import uuid
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field, asdict, replace as dc_replace
 from datetime import datetime
 from enum import Enum
 
@@ -510,11 +510,61 @@ class OrderManager:
         leg.kite_error = r.get("error") or ""
         return leg.kite_status == "COMPLETE"
 
+    def _place_sliced(self, proposal, placed: list, failed: list, freeze: int) -> None:
+        """
+        Orders above the NSE freeze quantity go as paired child batches: for each batch, the hedge (BUY)
+        children are filled first, then the short (SELL) children of the same batch. The open margin is
+        therefore one batch's hedge-and-short at a time, not the whole spread. Every child that filled is
+        unwound if a later child fails, using the exact filled quantities.
+        """
+        from scanner import order_rules as rules
+        buys = [l for l in proposal.legs if l.transaction_type == "BUY"]
+        sells = [l for l in proposal.legs if l.transaction_type == "SELL"]
+        planned = {id(l): l.price for l in proposal.legs}
+        chunks = {id(l): rules.slice_batches(int(l.quantity), freeze) for l in proposal.legs}
+        children: list = []
+        n = max(len(c) for c in chunks.values())
+        for k in range(n):
+            for group, is_buy in ((buys, True), (sells, False)):
+                for leg in group:
+                    if k >= len(chunks[id(leg)]):
+                        continue
+                    child = dc_replace(leg, quantity=chunks[id(leg)][k], order_id="",
+                                       filled_quantity=0, average_price=0.0, kite_status="")
+                    children.append(child)
+                    if is_buy:
+                        status = self._work_buy(child, planned[id(leg)] + self._slack(proposal, leg))
+                        ok = status == "COMPLETE"
+                        why = f"hedge batch {k + 1} not filled up to its price cap ({status})"
+                    else:
+                        ok = self._take_sell(child, planned[id(leg)] - self._slack(proposal, leg))
+                        why = (f"short batch {k + 1} filled {child.filled_quantity} of {child.quantity} "
+                               "within its price floor")
+                    if not ok:
+                        note = self._unwind(children)
+                        failed.append({"tradingsymbol": leg.tradingsymbol, "error": f"{why}; unwind: {note}"})
+                        return
+                    placed.append({"tradingsymbol": child.tradingsymbol, "order_id": child.order_id,
+                                   "type": child.transaction_type, "quantity": child.quantity,
+                                   "price": child.price})
+        # Roll the children up onto the parent legs for the journal and the proposal record.
+        for leg in proposal.legs:
+            mine = [c for c in children if c.tradingsymbol == leg.tradingsymbol and c.transaction_type == leg.transaction_type]
+            qty = sum(c.filled_quantity for c in mine)
+            leg.filled_quantity = qty
+            leg.average_price = (sum(c.filled_quantity * c.average_price for c in mine) / qty) if qty else 0.0
+
     def _place_legs_safely(self, proposal, placed: list, failed: list) -> None:
         """
         Longs (the hedge) first, worked from the mid; shorts only after every long is filled, taken with
         stepped limits, so a failed hedge never leaves a naked short. A failure after a fill unwinds it.
+        Orders above the NSE freeze quantity are sliced into paired batches (see _place_sliced).
         """
+        from scanner import order_rules as rules
+        freeze = rules.freeze_qty(proposal.underlying)
+        if freeze and any(int(l.quantity) > freeze for l in proposal.legs):
+            self._place_sliced(proposal, placed, failed, freeze)
+            return
         buys = [l for l in proposal.legs if l.transaction_type == "BUY"]
         sells = [l for l in proposal.legs if l.transaction_type == "SELL"]
 

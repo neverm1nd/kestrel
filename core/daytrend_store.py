@@ -52,6 +52,28 @@ def latest() -> dict | None:
     return recs[-1] if recs else None
 
 
+VIEW_FILE = DIR / "last_view.json"
+
+
+def save_view(view: dict) -> dict:
+    """Keep the full Day Trend view as last computed, so the next page load can draw it at once."""
+    now = _now()
+    rec = {"last_updated": now.isoformat(timespec="seconds"), "view": view}
+    DIR.mkdir(parents=True, exist_ok=True)
+    tmp = VIEW_FILE.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(rec, default=str), encoding="utf-8")
+    tmp.replace(VIEW_FILE)
+    return {"ok": True, "last_updated": rec["last_updated"]}
+
+
+def load_view() -> dict | None:
+    """The last saved view with its last_updated time, or None before the first save."""
+    try:
+        return json.loads(VIEW_FILE.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        return None
+
+
 def at(ts: str | None) -> str:
     """JSON text of the last snapshot taken at or before the given ISO time (same day). Empty if none."""
     if not ts:

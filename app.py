@@ -1515,18 +1515,18 @@ async def engine_nearest_expiry(underlying: str = "NIFTY"):
 
 
 @app.get("/api/engine/suggest")
-async def engine_suggest(underlying: str, expiry: str):
+async def engine_suggest(underlying: str, expiry: str, bias: float | None = None):
     """Score the daily checklist and show the suggested spread (nothing is placed)."""
     from scanner import trade_engine as te
     from scanner.options_chain import today_ist
     kite = _require_kite()
     exp = datetime.strptime(expiry, "%Y-%m-%d").date()
     return await asyncio.to_thread(te.suggest, kite, order_mgr, risk_mgr, underlying.upper(), exp, False,
-                                   expiry_mode=(exp == today_ist()))
+                                   expiry_mode=(exp == today_ist()), bias=bias)
 
 
 @app.post("/api/engine/propose")
-async def engine_propose(underlying: str, expiry: str):
+async def engine_propose(underlying: str, expiry: str, bias: float | None = None):
     """Same checklist; if it says SUGGEST, create a proposal for your approval in the Trade tab."""
     from scanner import trade_engine as te
     from scanner.options_chain import today_ist
@@ -1535,7 +1535,7 @@ async def engine_propose(underlying: str, expiry: str):
         raise HTTPException(503, "Order manager not ready. Log in to Kite first.")
     exp = datetime.strptime(expiry, "%Y-%m-%d").date()
     return await asyncio.to_thread(te.suggest, kite, order_mgr, risk_mgr, underlying.upper(), exp, True,
-                                   expiry_mode=(exp == today_ist()))
+                                   expiry_mode=(exp == today_ist()), bias=bias)
 
 
 @app.get("/api/fii-dii")
@@ -1585,6 +1585,23 @@ async def daytrend_snapshot(data: dict):
     """Store the Day Trend read the dashboard just computed. Trades logged later copy the read in effect at entry."""
     from core import daytrend_store as dts
     return await asyncio.to_thread(dts.save, data)
+
+
+@app.get("/api/day-trend")
+async def day_trend_cached():
+    """The last saved Day Trend view and its last_updated time. Returns at once, without calling any feed."""
+    from core import daytrend_store as dts
+    rec = await asyncio.to_thread(dts.load_view)
+    if rec is None:
+        return {"view": None, "last_updated": None}
+    return {"view": rec["view"], "last_updated": rec["last_updated"]}
+
+
+@app.post("/api/day-trend/view")
+async def day_trend_save_view(data: dict):
+    """Store the view the dashboard just computed from live feeds."""
+    from core import daytrend_store as dts
+    return await asyncio.to_thread(dts.save_view, data)
 
 
 @app.get("/api/daytrend/latest")

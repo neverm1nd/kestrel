@@ -92,27 +92,45 @@ function biasOf(factors) {
   return { label: 'MIXED / NEUTRAL', tone: 'neutral', score, used: used.length, coverage };
 }
 
+// Live feeds get 5 seconds. A slow feed shows as missing data instead of holding up the whole screen.
+const LIVE_TIMEOUT_MS = 5000;
+const timed = (p) =>
+  Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), LIVE_TIMEOUT_MS))]);
+
 export default function DayTrend() {
   const [state, setState] = useState(null); // { factors, regime, context }
   const [refreshed, setRefreshed] = useState('');
+  const [cachedAt, setCachedAt] = useState('');
   const [scanning, setScanning] = useState(false);
   const [scanMsg, setScanMsg] = useState('');
 
+  // First paint: the last saved view, straight from the server (no feeds are called).
+  useEffect(() => {
+    api('/api/day-trend')
+      .then((r) => {
+        if (r?.view) {
+          setState(r.view);
+          setCachedAt(r.last_updated || '');
+        }
+      })
+      .catch(() => {});
+  }, []);
+
   const load = useCallback(async () => {
     const [glob, gfut, fiiBoard, nearest, oi, news, upcoming, snap, volEdge, breadthRes, ctxRes, expiryRes, catRes] = await Promise.allSettled([
-      api('/api/market/global'),
-      api('/api/market/global-futures'),
-      api('/api/fii-dii'),
-      api('/api/engine/nearest-expiry?underlying=NIFTY'),
-      api('/api/scanner/oi/results'),
-      api('/api/market/news'),
-      api('/api/market/upcoming'),
-      api('/api/live/snapshot'),
-      api('/api/volatility/edge'),
-      api('/api/breadth/latest'),
-      api('/api/market/option-context'),
-      api('/api/expiry/status'),
-      api('/api/catalysts/flag'),
+      timed(api('/api/market/global')),
+      timed(api('/api/market/global-futures')),
+      timed(api('/api/fii-dii')),
+      timed(api('/api/engine/nearest-expiry?underlying=NIFTY')),
+      timed(api('/api/scanner/oi/results')),
+      timed(api('/api/market/news')),
+      timed(api('/api/market/upcoming')),
+      timed(api('/api/live/snapshot')),
+      timed(api('/api/volatility/edge')),
+      timed(api('/api/breadth/latest')),
+      timed(api('/api/market/option-context')),
+      timed(api('/api/expiry/status')),
+      timed(api('/api/catalysts/flag')),
     ]);
     const val = (r) => (r.status === 'fulfilled' ? r.value : null);
     const breadth = val(breadthRes)?.latest || null;
@@ -124,7 +142,7 @@ export default function DayTrend() {
     const expiry = val(nearest)?.expiry;
     if (expiry) {
       try {
-        chain = await api(`/api/option-chain?underlying=NIFTY&expiry=${expiry}&window=12`);
+        chain = await timed(api(`/api/option-chain?underlying=NIFTY&expiry=${expiry}&window=12`));
       } catch {
         chain = null;
       }
@@ -251,7 +269,7 @@ export default function DayTrend() {
       weight: (regime.weights[f.key] ?? 0) * (f.key === 'maxpain' ? pinBoost : 1),
     }));
 
-    setState({
+    const view = {
       factors: list,
       regime,
       context: {
@@ -265,7 +283,11 @@ export default function DayTrend() {
       expiry: expiryStatus,
       pinBoost,
       catalyst: val(catRes),
-    });
+    };
+    setState(view);
+    setCachedAt('');
+    // Keep this view on the server, so the next page load shows it at once.
+    api('/api/day-trend/view', { method: 'POST', body: view }).catch(() => {});
 
     // Record this read on the server, so trades logged later can copy the read in effect at their entry.
     const bias0 = biasOf(list);
@@ -425,7 +447,7 @@ export default function DayTrend() {
 
       <Panel
         title="Day bias"
-        actions={<span className="muted tiny">Refreshed {refreshed}</span>}
+        actions={<span className="muted tiny">{refreshed ? `Refreshed ${refreshed}` : cachedAt ? `Showing saved view from ${cachedAt.replace('T', ' ')}, refreshing` : 'Loading'}</span>}
       >
         <div className="metric-grid four">
           <Metric

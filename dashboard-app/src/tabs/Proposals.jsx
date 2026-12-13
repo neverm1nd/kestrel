@@ -208,9 +208,6 @@ export default function Proposals() {
   const { log } = useStore();
   const [underlying, setUnderlying] = useState('NIFTY');
   const [check, setCheck] = useState(null); // { loading } | { result } | { error }
-  const [sizer, setSizer] = useState({ premium: '100', vix: '14' });
-  const [sizeResult, setSizeResult] = useState(null);
-  const [sizeError, setSizeError] = useState('');
   const [proposals, setProposals] = useState([]);
 
   const loadProposals = useCallback(async () => {
@@ -231,23 +228,13 @@ export default function Proposals() {
     try {
       const { expiry } = await api(`/api/engine/nearest-expiry?underlying=${underlying}`);
       if (!expiry) throw new Error('No live expiry for ' + underlying);
-      const result = await api(`/api/engine/suggest?underlying=${underlying}&expiry=${expiry}`);
+      const snapRes = await api('/api/daytrend/latest').catch(() => null);
+      const bias = typeof snapRes?.latest?.score === 'number' ? snapRes.latest.score : null;
+      const biasQ = bias === null ? '' : `&bias=${bias}`;
+      const result = await api(`/api/engine/suggest?underlying=${underlying}&expiry=${expiry}${biasQ}`);
       setCheck({ result, underlying, expiry });
     } catch (e) {
       setCheck({ error: e.message });
-    }
-  }
-
-  async function calcSize() {
-    setSizeError('');
-    try {
-      const data = await api(
-        `/api/risk/position-size?premium_per_lot=${sizer.premium}&lot_size=25&strategy=short_strangle&vix=${sizer.vix}`
-      );
-      setSizeResult(data);
-    } catch (e) {
-      setSizeResult(null);
-      setSizeError(e.message);
     }
   }
 
@@ -361,37 +348,6 @@ export default function Proposals() {
 
         <VolSizer />
 
-        <section className="panel">
-          <header className="panel-header">
-            <span className="panel-title">Position Sizer</span>
-          </header>
-          <div className="panel-body">
-            <label className="field">
-              <span className="field-label">Premium / Lot</span>
-              <input type="number" className="input wide" value={sizer.premium}
-                onChange={(e) => setSizer({ ...sizer, premium: e.target.value })} />
-            </label>
-            <label className="field">
-              <span className="field-label">VIX</span>
-              <input type="number" step="0.5" className="input wide" value={sizer.vix}
-                onChange={(e) => setSizer({ ...sizer, vix: e.target.value })} />
-            </label>
-            <button type="button" className="btn primary" onClick={calcSize}>Calculate</button>
-            {sizeError && <div className="red-text">{sizeError}</div>}
-            {sizeResult && (
-              <div className="metric-row">
-                <div className="metric">
-                  <div className="metric-label">Max Lots</div>
-                  <div className="metric-value amber">{sizeResult.max_lots || sizeResult.lots || '--'}</div>
-                </div>
-                <div className="metric">
-                  <div className="metric-label">Risk / Lot</div>
-                  <div className="metric-value">{formatINR(sizeResult.risk_per_lot || 0)}</div>
-                </div>
-              </div>
-            )}
-          </div>
-        </section>
       </div>
 
       <section className="panel">

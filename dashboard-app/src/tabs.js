@@ -6,7 +6,10 @@ export const NAV_GROUPS = [
   {
     id: 'today',
     label: 'Today',
-    tabs: [{ id: 'overview', label: 'Dashboard' }],
+    tabs: [
+      { id: 'overview', label: 'Dashboard' },
+      { id: 'trend', label: 'Day Trend' },
+    ],
   },
   {
     id: 'trade',

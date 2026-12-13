@@ -1,0 +1,194 @@
+import { useCallback, useEffect, useState } from 'react';
+import { api } from '../api.js';
+import { Panel, Metric } from '../components/ui.jsx';
+import { fmtDate } from '../dates.js';
+
+// Every factor gets one equal vote: +1 bullish, -1 bearish, 0 neutral, null = no data.
+// The bias is the average of the votes that have data.
+const REFRESH_MS = 60000;
+const LEAN = 0.25; // average vote needed to call a lean either way
+const MOVE_PCT = 0.25; // a % move smaller than this counts as flat
+const PCR_HI = 1.1; // put/call OI ratio above this reads bullish (see Guide tab)
+const PCR_LO = 0.9;
+const MAX_PAIN_PCT = 0.3; // spot this far from max pain counts as a pull toward it
+
+const isNum = (x) => typeof x === 'number' && Number.isFinite(x);
+const rowsOf = (x) => (Array.isArray(x) ? x : x?.rows || []);
+const avg = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
+const band = (x, t) => (!isNum(x) ? null : x > t ? 1 : x < -t ? -1 : 0);
+const sgn = (x) => (!isNum(x) ? null : x > 0 ? 1 : x < 0 ? -1 : 0);
+const voteLabel = (v) => (v === null ? 'n/a' : v > 0 ? 'Bullish' : v < 0 ? 'Bearish' : 'Neutral');
+const voteTone = (v) => (v === null ? 'dim' : v > 0 ? 'up' : v < 0 ? 'down' : 'neutral');
+const pctText = (x) => (isNum(x) ? (x > 0 ? '+' : '') + x.toFixed(2) + '%' : '--');
+const crText = (x) => (isNum(x) ? (x > 0 ? '+' : '') + Math.round(x).toLocaleString('en-IN') + ' cr' : '--');
+
+function biasOf(votes) {
+  const used = votes.filter((v) => v !== null);
+  if (used.length < 3) return { label: 'NOT ENOUGH DATA', tone: 'dim', score: null, used: used.length };
+  const score = avg(used);
+  if (score >= LEAN) return { label: 'BULLISH LEAN', tone: 'up', score, used: used.length };
+  if (score <= -LEAN) return { label: 'BEARISH LEAN', tone: 'down', score, used: used.length };
+  return { label: 'MIXED / NEUTRAL', tone: 'neutral', score, used: used.length };
+}
+
+export default function DayTrend() {
+  const [factors, setFactors] = useState(null);
+  const [context, setContext] = useState({});
+  const [refreshed, setRefreshed] = useState('');
+
+  const load = useCallback(async () => {
+    const [glob, gfut, fiiBoard, fut, nearest, oi, news, upcoming, snap] = await Promise.allSettled([
+      api('/api/market/global'),
+      api('/api/market/global-futures'),
+      api('/api/fii-dii'),
+      api('/api/market/futures'),
+      api('/api/engine/nearest-expiry?underlying=NIFTY'),
+      api('/api/scanner/oi/summary'),
+      api('/api/market/news'),
+      api('/api/market/upcoming'),
+      api('/api/live/snapshot'),
+    ]);
+    const val = (r) => (r.status === 'fulfilled' ? r.value : null);
+
+    // Option chain needs the nearest expiry first.
+    let chain = null;
+    const expiry = val(nearest)?.expiry;
+    if (expiry) {
+      try {
+        chain = await api(`/api/option-chain?underlying=NIFTY&expiry=${expiry}&window=12`);
+      } catch {
+        chain = null;
+      }
+    }
+
+    const board = val(fiiBoard);
+    const a = board?.analytics;
+    const fo = board?.fo;
+    const globalAvg = avg(rowsOf(val(glob)).map((r) => r.change_pct).filter(isNum));
+    const gfutAvg = avg(rowsOf(val(gfut)).map((r) => r.change_pct).filter(isNum));
+    const fii5 = a?.days ? a.windows?.['5d']?.fii_net : null;
+    const futNet = fo?.days ? fo.fut_net : null;
+    const pcr = isNum(chain?.pcr) ? chain.pcr : null;
+    const mpPct = chain?.spot_vs_max_pain?.pct;
+    const scan = val(oi);
+    const scanned = scan?.scanned > 0;
+    const longB = scan?.long_buildup || 0;
+    const shortB = scan?.short_buildup || 0;
+
+    const list = [
+      {
+        name: 'Global indices',
+        reading: pctText(globalAvg) + ' avg across markets',
+        vote: band(globalAvg, MOVE_PCT),
+      },
+      {
+        name: 'Global futures',
+        reading: pctText(gfutAvg) + ' avg',
+        vote: band(gfutAvg, MOVE_PCT),
+      },
+      {
+        name: 'FII cash flow (5 days)',
+        reading: crText(fii5) + (a?.latest?.date ? ' · to ' + fmtDate(a.latest.date) : ''),
+        vote: sgn(fii5),
+      },
+      {
+        name: 'FII index futures',
+        reading: futNet === null ? 'no F&O data yet' : `${futNet > 0 ? '+' : ''}${futNet} contracts`,
+        vote: sgn(futNet),
+      },
+      {
+        name: 'Put/call ratio (NIFTY)',
+        reading: pcr === null ? 'no option chain' : pcr.toFixed(2),
+        vote: pcr === null ? null : pcr > PCR_HI ? 1 : pcr < PCR_LO ? -1 : 0,
+      },
+      {
+        name: 'Spot vs max pain (NIFTY)',
+        reading: isNum(mpPct) ? pctText(mpPct) + ' from max pain' : 'no option chain',
+        // Spot above max pain leans down into expiry, per the Guide tab.
+        vote: isNum(mpPct) ? band(-mpPct, MAX_PAIN_PCT) : null,
+      },
+      {
+        name: 'OI scanner buildup',
+        reading: scanned ? `${longB} long · ${shortB} short` : 'not scanned yet',
+        vote: scanned ? (longB > shortB ? 1 : shortB > longB ? -1 : 0) : null,
+      },
+    ];
+
+    setFactors(list);
+    setContext({
+      vix: val(snap)?.india_vix || null,
+      highNews: rowsOf(val(news)).filter((n) => n.impact === 'high').length,
+      events: rowsOf(val(upcoming)).length,
+    });
+    setRefreshed(new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' }) + ' IST');
+  }, []);
+
+  useEffect(() => {
+    load();
+    const id = setInterval(load, REFRESH_MS);
+    return () => clearInterval(id);
+  }, [load]);
+
+  if (!factors) return <Panel><div className="muted">Loading the day's inputs...</div></Panel>;
+
+  const bias = biasOf(factors.map((f) => f.vote));
+
+  return (
+    <div className="stack">
+      <Panel
+        title="Day bias"
+        actions={<span className="muted tiny">Refreshed {refreshed}</span>}
+      >
+        <div className="metric-grid four">
+          <Metric
+            label="Bias"
+            value={bias.label}
+            valueTone={bias.tone}
+            small
+          />
+          <Metric
+            label="Score"
+            value={bias.score === null ? '--' : (bias.score > 0 ? '+' : '') + bias.score.toFixed(2)}
+            sub={`range -1 to +1 · lean needs ±${LEAN}`}
+          />
+          <Metric
+            label="Factors used"
+            value={`${bias.used} of ${factors.length}`}
+            sub="equal weights"
+          />
+          <Metric
+            label="India VIX"
+            value={isNum(context.vix) ? context.vix.toFixed(2) : '--'}
+            sub={`${context.highNews} high-impact news · ${context.events} events ahead`}
+          />
+        </div>
+      </Panel>
+
+      <Panel title="Factors">
+        <table className="data-table">
+          <thead>
+            <tr>
+              <th>Factor</th>
+              <th>Reading</th>
+              <th>Vote</th>
+            </tr>
+          </thead>
+          <tbody>
+            {factors.map((f) => (
+              <tr key={f.name}>
+                <td className="strong">{f.name}</td>
+                <td className="muted">{f.reading}</td>
+                <td className={voteTone(f.vote)}>{voteLabel(f.vote)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </Panel>
+
+      <div className="fine-print">
+        This page shows the data and how each factor voted. It is information only, not advice, and it
+        is not a prediction. Markets can move against any read, and trading carries risk of loss.
+      </div>
+    </div>
+  );
+}

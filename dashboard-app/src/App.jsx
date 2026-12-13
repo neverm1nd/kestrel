@@ -5,6 +5,7 @@ import Sidebar from './components/Sidebar.jsx';
 import Topbar from './components/Topbar.jsx';
 import Placeholder from './tabs/Placeholder.jsx';
 import Overview from './tabs/Overview.jsx';
+import DayTrend from './tabs/DayTrend.jsx';
 import Proposals from './tabs/Proposals.jsx';
 import Positions from './tabs/Positions.jsx';
 import Markets from './tabs/Markets.jsx';
@@ -29,6 +30,7 @@ import { ALL_TABS, NAV_GROUPS } from './tabs.js';
 // Every sidebar tab maps to its view.
 const PORTED = {
   overview: Overview,
+  trend: DayTrend,
   trade: Proposals,
   positions: Positions,
   markets: Markets,

@@ -171,6 +171,7 @@ class TradeEntry:
     # Scores
     execution_score: int = 0       # 1-10: how well you executed
     notes: str = ""
+    daytrend_snapshot: str = ""  # JSON: Day Trend bias, factor votes and weights at entry
 
 
 # ── Risk State ───────────────────────────────────────────────────

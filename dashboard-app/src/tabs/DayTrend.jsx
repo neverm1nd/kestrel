@@ -53,7 +53,7 @@ const fmtPts = (x) => (isNum(x) ? x.toLocaleString('en-IN', { maximumFractionDig
 // Strategy regime from the bias score and IV minus RV (vol points). Gaps have no tag.
 const TAG_BAND = 0.35; // |bias| at or above this is a directional call
 const SPREAD_SELL = 1.5; // IV - RV must exceed this to sell premium with no bias
-function regimeTag(score, spread) {
+export function regimeTag(score, spread) {
   if (score === null || spread === null) return null;
   const a = Math.abs(score);
   if (a < LEAN && spread > SPREAD_SELL) return { label: 'SELL PREMIUM', note: 'Iron condor or strangle', tone: 'up' };
@@ -228,6 +228,25 @@ export default function DayTrend() {
       vol: val(volEdge),
       breadth,
     });
+
+    // Record this read on the server, so trades logged later can copy the read in effect at their entry.
+    const bias0 = biasOf(list);
+    const spread0 = isNum(val(volEdge)?.iv_rv_spread) ? val(volEdge).iv_rv_spread : null;
+    const tag0 = regimeTag(bias0.score, spread0);
+    api('/api/daytrend/snapshot', {
+      method: 'POST',
+      body: {
+        score: bias0.score,
+        label: bias0.label,
+        regime: regime.key,
+        regime_label: regime.label,
+        vix: isNum(vix) ? vix : null,
+        iv_rv_spread: spread0,
+        strategy_tag: tag0 ? tag0.label : null,
+        factors: list.map((f) => ({ key: f.key, name: f.name, weight: f.weight, vote: f.vote })),
+      },
+    }).catch(() => {});
+
     setRefreshed(new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' }) + ' IST');
   }, []);
 

@@ -83,6 +83,7 @@ def sync(kite, journal, now: datetime | None = None) -> list[dict]:
         note = (f"Closed {now:%Y-%m-%d %H:%M}: {reason}. P&L from Kite positions."
                 if known else f"Closed {now:%Y-%m-%d %H:%M}: legs no longer in Kite positions; P&L unknown, "
                               "enter it from your Kite P&L statement.")
+        journal.ensure_snapshot(tid)  # keeps the Day Trend read from entry, if the trade lacks one
         journal.update_trade(tid, status="exited", pnl_gross=pnl, pnl_net=pnl, exit_reason=reason,
                              exit_ts=now.isoformat(timespec="seconds"),
                              notes=((d.get("notes") or "") + " | " + note).strip(" |"))

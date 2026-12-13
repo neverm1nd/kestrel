@@ -2,9 +2,84 @@ import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { formatINR } from '../format.js';
 import { useStore } from '../store.jsx';
-import { Btn } from '../components/ui.jsx';
+import { Btn, Metric } from '../components/ui.jsx';
+import { regimeTag } from './DayTrend.jsx';
 
 const UNDERLYINGS = ['NIFTY', 'BANKNIFTY', 'FINNIFTY', 'SENSEX'];
+const BIAS_CONFLICT = 0.25; // a proposal against a bias this strong gets a warning
+
+// Pre-trade regime banner: the latest Day Trend read, its strategy tag, and a warning when the
+// proposed direction runs against the composite bias.
+function RegimeBanner({ check }) {
+  const [snap, setSnap] = useState(undefined); // undefined = loading, null = none recorded
+  useEffect(() => {
+    let alive = true;
+    const pull = () =>
+      api('/api/daytrend/latest')
+        .then((d) => alive && setSnap(d?.latest || null))
+        .catch(() => {});
+    pull();
+    const id = setInterval(pull, 30000);
+    return () => {
+      alive = false;
+      clearInterval(id);
+    };
+  }, []);
+
+  if (snap === undefined) return null;
+  if (!snap) {
+    return (
+      <section className="panel">
+        <div className="muted">No Day Trend read recorded today. Open Day Trend to record one.</div>
+      </section>
+    );
+  }
+  const score = typeof snap.score === 'number' ? snap.score : null;
+  const spread = typeof snap.iv_rv_spread === 'number' ? snap.iv_rv_spread : null;
+  const tag = regimeTag(score, spread);
+  const ageMin = Math.round((Date.now() - new Date(snap.at).getTime()) / 60000);
+  const dir = check?.result?.direction;
+  const conflict =
+    score !== null &&
+    ((dir === 'bullish' && score <= -BIAS_CONFLICT) || (dir === 'bearish' && score >= BIAS_CONFLICT));
+
+  return (
+    <section className="panel">
+      <header className="panel-header">
+        <span className="panel-title">Regime</span>
+        <span className="muted tiny">
+          Read {ageMin} min ago{ageMin > 5 ? ' · stale, open Day Trend to refresh' : ''}
+        </span>
+      </header>
+      <div className="metric-grid four">
+        <Metric
+          label="Composite score"
+          value={score === null ? '--' : (score > 0 ? '+' : '') + score.toFixed(2)}
+          sub={snap.label}
+        />
+        <Metric
+          label="Strategy tag"
+          value={tag ? tag.label : '--'}
+          valueTone={tag ? tag.tone : 'dim'}
+          small
+          sub={tag ? tag.note : 'needs bias and IV - RV'}
+        />
+        <Metric label="Regime" value={snap.regime_label || '--'} small sub={snap.vix ? `India VIX ${snap.vix.toFixed(2)}` : ''} />
+        <Metric
+          label="Proposed direction"
+          value={dir ? dir.toUpperCase() : '--'}
+          sub={dir ? '' : 'run the check to see it'}
+        />
+      </div>
+      {conflict && (
+        <div className="red-text">
+          Warning: the proposed {dir} trade runs against the day's {score > 0 ? '+' : ''}{score.toFixed(2)} bias.
+          Check before approving.
+        </div>
+      )}
+    </section>
+  );
+}
 
 // Approve places real orders on Kite, so it keeps the old confirmation prompt.
 export default function Proposals() {
@@ -94,6 +169,7 @@ export default function Proposals() {
 
   return (
     <div className="proposals">
+      <RegimeBanner check={check} />
       <div className="panel-grid wide-left">
         <section className="panel">
           <header className="panel-header">

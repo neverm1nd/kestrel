@@ -1,0 +1,74 @@
+"""Day Trend snapshots: the bias, factor votes and weights as the dashboard last computed them.
+
+The dashboard posts a snapshot on each refresh while the Day Trend tab is open. The journal copies the
+snapshot current at a trade's entry time onto the trade, so every trade keeps the day's read it was taken on.
+One JSON line per snapshot, one file per day, under data/daytrend/.
+"""
+import json
+from datetime import datetime
+from pathlib import Path
+
+from zoneinfo import ZoneInfo
+
+IST = ZoneInfo("Asia/Kolkata")
+DIR = Path(__file__).resolve().parent.parent / "data" / "daytrend"
+
+
+def _now() -> datetime:
+    return datetime.now(IST)
+
+
+def _file(day: str) -> Path:
+    return DIR / f"{day}.jsonl"
+
+
+def save(snapshot: dict) -> dict:
+    """Stamp the snapshot with the server's IST time and append it to today's file."""
+    now = _now()
+    rec = {**snapshot, "at": now.isoformat(timespec="seconds")}
+    DIR.mkdir(parents=True, exist_ok=True)
+    with _file(now.strftime("%Y-%m-%d")).open("a", encoding="utf-8") as f:
+        f.write(json.dumps(rec) + "\n")
+    return rec
+
+
+def _read(day: str) -> list[dict]:
+    try:
+        lines = _file(day).read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return []
+    out = []
+    for line in lines:
+        try:
+            out.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    return out
+
+
+def latest() -> dict | None:
+    """Most recent snapshot today, or None."""
+    recs = _read(_now().strftime("%Y-%m-%d"))
+    return recs[-1] if recs else None
+
+
+def at(ts: str | None) -> str:
+    """JSON text of the last snapshot taken at or before the given ISO time (same day). Empty if none."""
+    if not ts:
+        return ""
+    try:
+        when = datetime.fromisoformat(ts)
+    except ValueError:
+        return ""
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=IST)
+    recs = _read(when.astimezone(IST).strftime("%Y-%m-%d"))
+    best = None
+    for r in recs:
+        try:
+            t = datetime.fromisoformat(r["at"])
+        except (KeyError, ValueError):
+            continue
+        if t <= when:
+            best = r
+    return json.dumps(best) if best else ""

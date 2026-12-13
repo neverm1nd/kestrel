@@ -1516,6 +1516,26 @@ async def breadth_scan_now():
     return {"latest": res}
 
 
+@app.post("/api/daytrend/snapshot")
+async def daytrend_snapshot(data: dict):
+    """Store the Day Trend read the dashboard just computed. Trades logged later copy the read in effect at entry."""
+    from core import daytrend_store as dts
+    return await asyncio.to_thread(dts.save, data)
+
+
+@app.get("/api/daytrend/latest")
+async def daytrend_latest():
+    """Latest Day Trend snapshot today (for the Trade tab banner)."""
+    from core import daytrend_store as dts
+    return {"latest": await asyncio.to_thread(dts.latest)}
+
+
+@app.get("/api/journal/attribution")
+async def journal_attribution():
+    """Closed trades with a Day Trend snapshot, grouped by bias bucket and factor vote."""
+    return await asyncio.to_thread(journal.attribution)
+
+
 @app.get("/api/volatility/edge")
 async def volatility_edge():
     """IV (India VIX) against 30-day NIFTY realised vol, IV percentile, and today's 1-SD straddle range."""

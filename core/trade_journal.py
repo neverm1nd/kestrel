@@ -22,6 +22,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from core.models import TradeEntry, PerformanceMetrics
+from core import daytrend_store
 
 logger = logging.getLogger(__name__)
 
@@ -135,6 +136,10 @@ class TradeJournal:
             CREATE INDEX IF NOT EXISTS idx_trades_strategy ON trades(strategy);
             CREATE INDEX IF NOT EXISTS idx_trades_underlying ON trades(underlying);
         """)
+        # Additive migration: the Day Trend snapshot column, added to existing journals.
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(trades)")]
+        if "daytrend_snapshot" not in cols:
+            conn.execute("ALTER TABLE trades ADD COLUMN daytrend_snapshot TEXT DEFAULT ''")
         conn.commit()
         conn.close()
 
@@ -156,7 +161,7 @@ class TradeJournal:
                 premium_collected, premium_paid, margin_used, brokerage,
                 pnl_gross, pnl_net, pnl_pct, exit_reason, holding_period_days,
                 emotion_at_entry, emotion_at_exit, followed_plan, plan_violation, lesson_learned,
-                execution_score, legs, notes, entry_ts, exit_ts
+                execution_score, legs, notes, entry_ts, exit_ts, daytrend_snapshot
             ) VALUES (
                 ?, ?, ?, ?, ?, ?,
                 ?, ?, ?, ?, ?,
@@ -164,7 +169,7 @@ class TradeJournal:
                 ?, ?, ?, ?,
                 ?, ?, ?, ?, ?,
                 ?, ?, ?, ?, ?,
-                ?, ?, ?, ?, ?
+                ?, ?, ?, ?, ?, ?
             )
         """, (
             entry.id, entry.trade_date, entry.underlying, entry.strategy,
@@ -181,11 +186,79 @@ class TradeJournal:
             entry.plan_violation, entry.lesson_learned,
             entry.execution_score, json.dumps(entry.legs), entry.notes,
             entry.timestamp_entry, entry.timestamp_exit,
+            entry.daytrend_snapshot or daytrend_store.at(entry.timestamp_entry or datetime.now().isoformat()),
         ))
         conn.commit()
         conn.close()
         logger.info(f"Logged trade {entry.id}: {entry.strategy} on {entry.underlying}")
         return entry.id
+
+    def ensure_snapshot(self, trade_id: str) -> None:
+        """Fill in the Day Trend snapshot for a trade that does not have one (e.g. before it closes)."""
+        conn = self._conn()
+        row = conn.execute("SELECT entry_ts, daytrend_snapshot FROM trades WHERE id = ?", (trade_id,)).fetchone()
+        conn.close()
+        if row and not row["daytrend_snapshot"]:
+            snap = daytrend_store.at(row["entry_ts"])
+            if snap:
+                conn = self._conn()
+                conn.execute("UPDATE trades SET daytrend_snapshot = ? WHERE id = ?", (snap, trade_id))
+                conn.commit()
+                conn.close()
+
+    def attribution(self) -> dict:
+        """Closed trades that have a Day Trend snapshot, grouped by bias bucket and by each factor's vote.
+        Win rate is the share of trades with pnl_net > 0. Expectancy is the average pnl_net in rupees.
+        A factor group holds the trades taken while that factor voted that way, whatever the trade's direction."""
+        conn = self._conn()
+        rows = conn.execute(
+            "SELECT pnl_net, daytrend_snapshot FROM trades WHERE status = 'exited' AND daytrend_snapshot != ''"
+        ).fetchall()
+        conn.close()
+
+        def stats(pnls: list[float]) -> dict:
+            n = len(pnls)
+            if n == 0:
+                return {"n": 0, "win_rate": None, "expectancy": None}
+            return {"n": n, "win_rate": round(sum(1 for p in pnls if p > 0) / n * 100, 1),
+                    "expectancy": round(sum(pnls) / n, 2)}
+
+        def bucket(score: float) -> str:
+            if score < -0.25:
+                return "below -0.25"
+            if score > 0.25:
+                return "above +0.25"
+            return "-0.25 to +0.25"
+
+        buckets: dict[str, list[float]] = {"below -0.25": [], "-0.25 to +0.25": [], "above +0.25": []}
+        factors: dict[str, dict] = {}
+        used = 0
+        for r in rows:
+            try:
+                snap = json.loads(r["daytrend_snapshot"])
+                score = snap.get("score")
+            except (TypeError, json.JSONDecodeError, AttributeError):
+                continue
+            if not isinstance(score, (int, float)):
+                continue
+            used += 1
+            pnl = float(r["pnl_net"] or 0)
+            buckets[bucket(score)].append(pnl)
+            for f in snap.get("factors") or []:
+                vote = f.get("vote")
+                if vote is None or not f.get("weight"):
+                    continue
+                label = "bullish" if vote > 0 else "bearish" if vote < 0 else "neutral"
+                g = factors.setdefault(f["key"], {"name": f.get("name", f["key"]),
+                                                  "bullish": [], "neutral": [], "bearish": []})
+                g[label].append(pnl)
+
+        return {
+            "trades": used,
+            "buckets": {k: stats(v) for k, v in buckets.items()},
+            "factors": {k: {"name": v["name"], **{lbl: stats(v[lbl]) for lbl in ("bullish", "neutral", "bearish")}}
+                        for k, v in factors.items()},
+        }
 
     def update_trade(self, trade_id: str, **fields) -> bool:
         """Update specific fields of a trade."""

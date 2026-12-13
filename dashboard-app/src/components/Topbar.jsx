@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react';
 import { useStore } from '../store.jsx';
+import { fmtDate } from '../dates.js';
 
 function clockParts(now) {
   return {
     time: now.toLocaleTimeString('en-IN', { hour12: false, timeZone: 'Asia/Kolkata' }),
-    date: now.toLocaleDateString('en-US', {
-      weekday: 'short', month: '2-digit', day: '2-digit', year: 'numeric', timeZone: 'Asia/Kolkata',
-    }),
+    date: `${now.toLocaleDateString('en-US', { weekday: 'short', timeZone: 'Asia/Kolkata' })}, ${fmtDate(
+      now.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }),
+    )}`,
   };
 }
 

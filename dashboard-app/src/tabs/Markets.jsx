@@ -166,8 +166,8 @@ export default function Markets() {
                 <div className="grow-min">
                   <a href={i.link} target="_blank" rel="noopener noreferrer">{i.title}</a>
                   <div className="dim tiny">
-                    {i.source} · {i.ts ? new Date(i.ts).toLocaleString('en-US', {
-                      timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+                    {i.source} · {i.ts ? fmtDate(new Date(i.ts).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })) + ' ' + new Date(i.ts).toLocaleString('en-IN', {
+                      timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit',
                     }) : ''}
                   </div>
                 </div>

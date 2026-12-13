@@ -40,6 +40,20 @@ const band = (x, t) => (!isNum(x) ? null : x > t ? 1 : x < -t ? -1 : 0);
 const sgn = (x) => (!isNum(x) ? null : x > 0 ? 1 : x < 0 ? -1 : 0);
 const voteLabel = (v) => (v === null ? 'n/a' : v > 0 ? 'Bullish' : v < 0 ? 'Bearish' : 'Neutral');
 const voteTone = (v) => (v === null ? 'dim' : v > 0 ? 'up' : v < 0 ? 'down' : 'neutral');
+const fmtPts = (x) => (isNum(x) ? x.toLocaleString('en-IN', { maximumFractionDigits: 0 }) : '--');
+
+// Strategy regime from the bias score and IV minus RV (vol points). Gaps have no tag.
+const TAG_BAND = 0.35; // |bias| at or above this is a directional call
+const SPREAD_SELL = 1.5; // IV - RV must exceed this to sell premium with no bias
+function regimeTag(score, spread) {
+  if (score === null || spread === null) return null;
+  const a = Math.abs(score);
+  if (a < LEAN && spread > SPREAD_SELL) return { label: 'SELL PREMIUM', note: 'Iron condor or strangle', tone: 'up' };
+  if (a >= LEAN && spread > 0) return { label: 'CREDIT SPREADS', note: 'Sell the side the bias is against', tone: 'up' };
+  if (a >= TAG_BAND && spread <= 0) return { label: 'DEBIT / DIRECTIONAL', note: 'Options are cheap, buy the bias', tone: 'down' };
+  if (a < LEAN && spread <= 0) return { label: 'NO-TRADE / CHOP', note: 'No edge from premium or direction', tone: 'down' };
+  return { label: 'NO CLEAR TAG', note: 'Between the rules', tone: 'neutral' };
+}
 const pctText = (x) => (isNum(x) ? (x > 0 ? '+' : '') + x.toFixed(2) + '%' : '--');
 const crText = (x) => (isNum(x) ? (x > 0 ? '+' : '') + Math.round(x).toLocaleString('en-IN') + ' cr' : '--');
 const signed = (x, digits = 0) => (isNum(x) ? (x > 0 ? '+' : '') + x.toFixed(digits) : '--');
@@ -67,7 +81,7 @@ export default function DayTrend() {
   const prevPcr = useRef(null); // last PCR reading, kept in the browser to measure its change
 
   const load = useCallback(async () => {
-    const [glob, gfut, fiiBoard, nearest, oi, news, upcoming, snap] = await Promise.allSettled([
+    const [glob, gfut, fiiBoard, nearest, oi, news, upcoming, snap, volEdge] = await Promise.allSettled([
       api('/api/market/global'),
       api('/api/market/global-futures'),
       api('/api/fii-dii'),
@@ -76,6 +90,7 @@ export default function DayTrend() {
       api('/api/market/news'),
       api('/api/market/upcoming'),
       api('/api/live/snapshot'),
+      api('/api/volatility/edge'),
     ]);
     const val = (r) => (r.status === 'fulfilled' ? r.value : null);
 
@@ -188,6 +203,7 @@ export default function DayTrend() {
         highNews: rowsOf(val(news)).filter((n) => n.impact === 'high').length,
         events: rowsOf(val(upcoming)).length,
       },
+      vol: val(volEdge),
     });
     setRefreshed(new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' }) + ' IST');
   }, []);
@@ -200,12 +216,67 @@ export default function DayTrend() {
 
   if (!state) return <Panel><div className="muted">Loading the day's inputs...</div></Panel>;
 
-  const { factors, regime, context } = state;
+  const { factors, regime, context, vol } = state;
   const bias = biasOf(factors);
   const active = factors.filter((f) => f.weight > 0).length;
+  const score = bias.score;
+  const spread = isNum(vol?.iv_rv_spread) ? vol.iv_rv_spread : null;
+  const tag = regimeTag(score, spread);
+  const st = vol?.straddle;
 
   return (
     <div className="stack">
+      <Panel title="Volatility edge">
+        <div className="metric-grid four">
+          <Metric label="IV (India VIX)" value={isNum(vol?.iv) ? vol.iv.toFixed(2) : '--'} sub="30-day implied" />
+          <Metric label="RV (NIFTY 30-day)" value={isNum(vol?.rv30) ? vol.rv30.toFixed(2) : '--'} sub="realised, annualised" />
+          <Metric
+            label="IV - RV"
+            value={spread === null ? '--' : (spread > 0 ? '+' : '') + spread.toFixed(2)}
+            valueTone={spread === null ? 'dim' : spread > 0 ? 'up' : 'down'}
+            sub="vol points"
+          />
+          <Metric
+            label="IV percentile"
+            value={isNum(vol?.ivp) ? vol.ivp.toFixed(0) + '%' : '--'}
+            sub={vol?.ivp_samples ? `of last ${vol.ivp_samples} sessions` : 'needs history'}
+          />
+        </div>
+        <div className="metric-grid four">
+          <Metric
+            label="Strategy regime"
+            value={tag ? tag.label : '--'}
+            valueTone={tag ? tag.tone : 'dim'}
+            small
+            sub={tag ? tag.note : 'needs bias and IV - RV'}
+          />
+          <Metric
+            label="1-SD move (ATM straddle)"
+            value={st?.expected_move ? `±${fmtPts(st.expected_move)} pts` : '--'}
+            sub={st?.expected_move ? `${fmtPts(st.lower)} to ${fmtPts(st.upper)}` : 'captured at 09:20 or on Sync all'}
+          />
+          <Metric
+            label="Max pain"
+            value={isNum(st?.max_pain) ? fmtPts(st.max_pain) : '--'}
+            sub={st?.max_pain_inside === undefined ? '' : st?.max_pain_inside ? 'inside the range' : 'outside the range'}
+          />
+          <Metric
+            label="Call / put wall"
+            value={isNum(st?.call_wall) || isNum(st?.put_wall) ? `${fmtPts(st.call_wall)} / ${fmtPts(st.put_wall)}` : '--'}
+            sub={
+              st?.call_wall_inside === undefined
+                ? ''
+                : `call wall ${st.call_wall_inside ? 'inside' : 'outside'} · put wall ${st.put_wall_inside ? 'inside' : 'outside'}`
+            }
+          />
+        </div>
+        <div className="muted tiny">
+          {st
+            ? `Straddle ${fmtPts(st.straddle)} pts at ${st.atm_strike} (${st.source === '0920' ? '09:20 capture' : 'Sync all'}, ${st.captured_at?.slice(11, 16) || ''}). The 1-SD move is 0.8 × straddle.`
+            : 'No straddle captured today yet. It is taken at 09:20 IST on trading days, or on Sync all.'}
+        </div>
+      </Panel>
+
       <Panel
         title="Day bias"
         actions={<span className="muted tiny">Refreshed {refreshed}</span>}

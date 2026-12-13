@@ -127,6 +127,29 @@ async def _auto_connect_loop() -> None:
         await asyncio.sleep(30)
 
 
+async def _volatility_capture_loop() -> None:
+    """Capture the ATM NIFTY straddle at 09:20 IST on each trading day, for the Volatility edge panel.
+    Reads quotes only."""
+    from scanner import volatility_edge as ve
+    from scanner.options_chain import now_ist
+    from scanner.pro_tools import _nearest_expiry
+    last_day = None
+    while True:
+        try:
+            n = now_ist()
+            if last_day != n.date() and ve.capture_window(n) and kite_auth and kite_auth.is_authenticated:
+                kite = kite_auth.get_kite()
+                exp = await asyncio.to_thread(_nearest_expiry, kite, "NIFTY")
+                if exp:
+                    snap = await asyncio.to_thread(ve.capture, kite, exp, "0920")
+                    if snap:
+                        last_day = n.date()
+                        logger.info(f"09:20 straddle captured: {snap['straddle']} for {snap['expiry']}")
+        except Exception as e:
+            logger.warning(f"09:20 straddle capture failed: {e}")
+        await asyncio.sleep(30)
+
+
 async def _iv_record_loop() -> None:
     """Record each index's nearest-expiry ATM IV once per trading day, between 15:15 and 15:29 IST,
     so IV percentile builds its own history. Reads quotes only."""
@@ -157,6 +180,7 @@ async def lifespan(app: FastAPI):
     loop_task = asyncio.create_task(_fii_autofetch_loop())
     connect_task = asyncio.create_task(_auto_connect_loop())
     iv_task = asyncio.create_task(_iv_record_loop())
+    vol_task = asyncio.create_task(_volatility_capture_loop())
     try:
         from scanner import telegram_ops as tg
         tg.configure(lambda: kite_auth.get_kite() if kite_auth and kite_auth.is_authenticated else None,
@@ -174,6 +198,7 @@ async def lifespan(app: FastAPI):
     loop_task.cancel()
     connect_task.cancel()
     iv_task.cancel()
+    vol_task.cancel()
     startup_task.cancel()
     # Stop background tasks on shutdown
     if position_monitor and position_monitor.is_running:
@@ -1437,7 +1462,25 @@ async def fii_dii_sync():
     """Fetch everything that's missing (cash FII/DII, F&O positions) and return the updated board."""
     from scanner import fii_dii as fd
     result = await asyncio.to_thread(fd.sync_all)
+    # Also refresh the ATM straddle for the Volatility edge panel, when Kite is logged in.
+    try:
+        if kite_auth and kite_auth.is_authenticated:
+            from scanner import volatility_edge as ve
+            from scanner.pro_tools import _nearest_expiry
+            kite = kite_auth.get_kite()
+            exp = await asyncio.to_thread(_nearest_expiry, kite, "NIFTY")
+            if exp:
+                await asyncio.to_thread(ve.capture, kite, exp, "sync")
+    except Exception as e:
+        logger.warning(f"Straddle capture on sync failed: {e}")
     return {"sync": result, **fd.board()}
+
+
+@app.get("/api/volatility/edge")
+async def volatility_edge():
+    """IV (India VIX) against 30-day NIFTY realised vol, IV percentile, and today's 1-SD straddle range."""
+    from scanner import volatility_edge as ve
+    return await asyncio.to_thread(ve.vol_edge)
 
 
 async def _fii_startup_sync():

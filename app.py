@@ -1525,6 +1525,33 @@ async def live_risk():
     return await asyncio.to_thread(pw.snapshot, kite, limit)
 
 
+@app.get("/api/engine/auto-index")
+async def auto_index(bias: float | None = None):
+    """Which index a proposal should use. Bullish: strongest intraday move. Bearish: weakest.
+    Neutral: highest IV - RV. Only NIFTY has an IV - RV reading today, so neutral falls back to NIFTY
+    until the other indices' own IV is computed."""
+    from scanner import index_select as ix
+    if bias is None or abs(bias) < 0.25:
+        direction = "neutral"
+    else:
+        direction = "bullish" if bias > 0 else "bearish"
+    fut = await market_futures()
+    by_name = {r.get("name"): r for r in (fut or {}).get("rows", [])}
+    vol = await volatility_edge()
+    rows = []
+    for name in ("NIFTY", "BANKNIFTY", "SENSEX"):
+        r = by_name.get(name) or {}
+        rows.append({"name": name, "intraday_pct": r.get("spot_change_pct"),
+                     "iv_rv": (vol or {}).get("iv_rv_spread") if name == "NIFTY" else None})
+    chosen = ix.pick_index(rows, direction)
+    note = ""
+    if chosen is None:
+        chosen, note = "NIFTY", "no index reading yet, using NIFTY"
+    elif direction == "neutral":
+        note = "neutral: NIFTY is the only index with an IV - RV reading"
+    return {"index": chosen, "direction": direction, "rows": rows, "note": note}
+
+
 @app.get("/api/engine/nearest-expiry")
 async def engine_nearest_expiry(underlying: str = "NIFTY"):
     """Nearest live expiry for an underlying (used by the Trade tab)."""

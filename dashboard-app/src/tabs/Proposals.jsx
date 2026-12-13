@@ -6,6 +6,10 @@ import { Btn, Metric } from '../components/ui.jsx';
 import { regimeTag } from './DayTrend.jsx';
 
 const UNDERLYINGS = ['NIFTY', 'BANKNIFTY', 'FINNIFTY', 'SENSEX'];
+const AUTO = 'AUTO';
+// Today's date in India, as YYYY-MM-DD, for the history filter.
+const istToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+const ACTIVE_STATUS = 'pending';
 const BIAS_CONFLICT = 0.25; // a proposal against a bias this strong gets a warning
 
 // Pre-trade regime banner: the latest Day Trend read, its strategy tag, and a warning when the
@@ -76,8 +80,8 @@ function RegimeBanner({ check }) {
         <Metric label="Regime" value={snap.regime_label || '--'} small sub={snap.vix ? `India VIX ${snap.vix.toFixed(2)}` : ''} />
         <Metric
           label="Proposed direction"
-          value={dir ? dir.toUpperCase() : '--'}
-          sub={dir ? '' : 'run the check to see it'}
+          value={dir ? dir.toUpperCase() + (check?.underlying ? ' · ' + check.underlying : '') : '--'}
+          sub={check?.auto ? (check.autoNote || 'auto-picked index') : (dir ? '' : 'run the check to see it')}
         />
       </div>
       {conflict && (
@@ -206,9 +210,10 @@ function VolSizer() {
 // Approve places real orders on Kite, so it keeps the old confirmation prompt.
 export default function Proposals() {
   const { log } = useStore();
-  const [underlying, setUnderlying] = useState('NIFTY');
+  const [underlying, setUnderlying] = useState(AUTO);
   const [check, setCheck] = useState(null); // { loading } | { result } | { error }
   const [proposals, setProposals] = useState([]);
+  const [showOlder, setShowOlder] = useState(false);
 
   const loadProposals = useCallback(async () => {
     try {
@@ -226,13 +231,21 @@ export default function Proposals() {
   async function runCheck() {
     setCheck({ loading: true });
     try {
-      const { expiry } = await api(`/api/engine/nearest-expiry?underlying=${underlying}`);
-      if (!expiry) throw new Error('No live expiry for ' + underlying);
       const snapRes = await api('/api/daytrend/latest').catch(() => null);
       const bias = typeof snapRes?.latest?.score === 'number' ? snapRes.latest.score : null;
       const biasQ = bias === null ? '' : `&bias=${bias}`;
-      const result = await api(`/api/engine/suggest?underlying=${underlying}&expiry=${expiry}${biasQ}`);
-      setCheck({ result, underlying, expiry });
+      // Auto: the index the selection rule picks for this bias (bullish strongest, bearish weakest, neutral highest IV - RV).
+      let picked = underlying;
+      let autoNote = '';
+      if (underlying === AUTO) {
+        const auto = await api(`/api/engine/auto-index${bias === null ? '' : `?bias=${bias}`}`);
+        picked = auto.index || 'NIFTY';
+        autoNote = auto.note || '';
+      }
+      const { expiry } = await api(`/api/engine/nearest-expiry?underlying=${picked}`);
+      if (!expiry) throw new Error('No live expiry for ' + picked);
+      const result = await api(`/api/engine/suggest?underlying=${picked}&expiry=${expiry}${biasQ}`);
+      setCheck({ result, underlying: picked, expiry, auto: underlying === AUTO, autoNote });
     } catch (e) {
       setCheck({ error: e.message });
     }
@@ -295,6 +308,7 @@ export default function Proposals() {
               <label className="field">
                 <span className="field-label">Underlying</span>
                 <select className="input" value={underlying} onChange={(e) => setUnderlying(e.target.value)}>
+                  <option value={AUTO}>Auto (Best Index)</option>
                   {UNDERLYINGS.map((u) => <option key={u} value={u}>{u}</option>)}
                 </select>
               </label>
@@ -350,26 +364,58 @@ export default function Proposals() {
 
       </div>
 
-      <section className="panel">
-        <header className="panel-header">
-          <span className="panel-title">Pending Proposals</span>
-          <button type="button" className="btn small" onClick={loadProposals}>Refresh</button>
-        </header>
-        <div className="panel-body">
-          {proposals.length === 0 ? (
-            <div className="empty">No proposals</div>
-          ) : (
-            proposals.map((p) => (
-              <ProposalCard key={p.proposal_id} p={p} onApprove={approve} onReject={reject} />
-            ))
-          )}
-        </div>
-      </section>
+      {(() => {
+        // Active: pending and not past its approval window. Everything else is history.
+        const isActive = (p) => p.status === ACTIVE_STATUS && !(typeof p.ttl_remaining_sec === 'number' && p.ttl_remaining_sec <= 0);
+        const active = proposals.filter(isActive);
+        const history = proposals.filter((p) => !isActive(p));
+        const today = istToday();
+        const recent = history.filter((p) => String(p.timestamp || '').slice(0, 10) === today);
+        const older = history.length - recent.length;
+        return (
+          <>
+            <section className="panel">
+              <header className="panel-header">
+                <span className="panel-title">Pending Proposals</span>
+                <button type="button" className="btn small" onClick={loadProposals}>Refresh</button>
+              </header>
+              <div className="panel-body">
+                {active.length === 0 ? (
+                  <div className="empty">No active proposals</div>
+                ) : (
+                  active.map((p) => (
+                    <ProposalCard key={p.proposal_id} p={p} onApprove={approve} onReject={reject} />
+                  ))
+                )}
+              </div>
+            </section>
+            <details className="panel" style={{ marginTop: 12 }}>
+              <summary className="panel-header" style={{ cursor: 'pointer' }}>
+                <span className="panel-title">Proposal History ({history.length})</span>
+              </summary>
+              <div className="panel-body">
+                {recent.length === 0 && <div className="empty">Nothing from today.</div>}
+                {recent.map((p) => (
+                  <ProposalCard key={p.proposal_id} p={p} readOnly />
+                ))}
+                {older > 0 && (
+                  <button type="button" className="btn small" onClick={() => setShowOlder((v) => !v)}>
+                    {showOlder ? 'Hide' : 'Show'} {older} older
+                  </button>
+                )}
+                {showOlder && history.filter((p) => !recent.includes(p)).map((p) => (
+                  <ProposalCard key={p.proposal_id} p={p} readOnly />
+                ))}
+              </div>
+            </details>
+          </>
+        );
+      })()}
     </div>
   );
 }
 
-function ProposalCard({ p, onApprove, onReject }) {
+function ProposalCard({ p, onApprove, onReject, readOnly = false }) {
   const badge = { pending: 'amber', placed: 'green', rejected: 'red' }[p.status] || 'blue';
   return (
     <div className="proposal-card">
@@ -409,7 +455,7 @@ function ProposalCard({ p, onApprove, onReject }) {
         </div>
       </div>
       {p.error && <div className="red-text small-text">{'⚠'} {p.error}</div>}
-      {p.status === 'pending' && (
+      {p.status === 'pending' && !readOnly && (
         <div className="proposal-actions">
           <Btn tone="green" onClick={() => onApprove(p.proposal_id)}>{'\u2713'} Approve &amp; Execute</Btn>
           <Btn tone="red" onClick={() => onReject(p.proposal_id)}>{'\u2717'} Reject</Btn>

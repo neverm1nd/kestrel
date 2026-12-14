@@ -329,6 +329,28 @@ def _trend_label(avg5: float, avg20: float, who: str) -> str:
     return f"{who} mixed"
 
 
+def _streak_phrase(who: str, s: dict) -> str:
+    """Latest-session streak, worded so it cannot be read as the 5-day trend."""
+    n = s["days"]
+    if n == 0:
+        return f"{who} flat on the last session"
+    verb = "bought" if s["direction"] == "buying" else "sold"
+    return f"{who} {verb} for the last {n} session{'s' if n != 1 else ''}"
+
+
+# Outflows smaller than this (crore) are too small for a coverage percentage to mean anything.
+MIN_ABSORB_CR = 100
+
+
+def _absorb_text(pct: float) -> str:
+    """Coverage of the opposite flow, in words. Ratios above 100% are not clamped to a number."""
+    if pct >= 300:
+        return "DII buying is far larger than the FII outflow"
+    if pct >= 100:
+        return "DII more than covers the FII outflow"
+    return f"covering about {pct:.0f}% of the outflow"
+
+
 def _strength(avg5: float, mean_abs20: float) -> str:
     """Compare the 5-day average with the typical daily size over 20 days."""
     if not mean_abs20:
@@ -364,12 +386,13 @@ def analyse(records: list[dict]) -> dict:
         "dii": _trend_label(w5["dii_avg"], w20["dii_avg"], "DII"),
     }
     out["combined_5d"] = round(w5["fii_net"] + w5["dii_net"], 2)
-    if w5["fii_net"] < 0 < w5["dii_net"]:
-        out["absorption_pct"] = round(min(w5["dii_net"] / -w5["fii_net"], 9.99) * 100, 1)
-    elif w5["fii_net"] > 0 > w5["dii_net"]:
-        out["absorption_pct"] = round(min(-w5["dii_net"] / w5["fii_net"], 9.99) * 100, 1)
-    else:
-        out["absorption_pct"] = None
+    out["absorption_pct"], out["absorption_text"] = None, None
+    if w5["fii_net"] < 0 < w5["dii_net"] and -w5["fii_net"] >= MIN_ABSORB_CR:
+        out["absorption_pct"] = round(w5["dii_net"] / -w5["fii_net"] * 100, 1)
+    elif w5["fii_net"] > 0 > w5["dii_net"] and w5["fii_net"] >= MIN_ABSORB_CR:
+        out["absorption_pct"] = round(-w5["dii_net"] / w5["fii_net"] * 100, 1)
+    if out["absorption_pct"] is not None:
+        out["absorption_text"] = _absorb_text(out["absorption_pct"])
     return out
 
 
@@ -415,7 +438,7 @@ def narrative(records: list[dict], fo: list[dict]) -> dict:
     sentences = []
     if f5 > 0 and d5 < 0:
         pattern = "dii_booking_fii_buying"
-        sentences.append(f"DII is booking profit while FII is buying. FII is still buying {fa} "
+        sentences.append(f"DII is booking profit while FII is buying {fa} "
                          f"({_fmt(f5)} over 5 days) and DII is selling ({_fmt(d5)}).")
     elif f5 > 0 and d5 > 0:
         pattern = "both_buying"
@@ -423,9 +446,9 @@ def narrative(records: list[dict], fo: list[dict]) -> dict:
                          "That is the strongest support combination.")
     elif f5 < 0 and d5 > 0:
         pattern = "dii_absorbing_fii"
-        pct = a["absorption_pct"]
+        note = a["absorption_text"]
         sentences.append(f"FII is selling {fa} ({_fmt(f5)} over 5 days) and DII is absorbing it "
-                         f"({_fmt(d5)})" + (f", covering about {pct}% of the outflow." if pct else "."))
+                         f"({_fmt(d5)})" + (f", {note}." if note else "."))
     elif f5 < 0 and d5 < 0:
         pattern = "both_selling"
         sentences.append(f"Both FII ({_fmt(f5)}) and DII ({_fmt(d5)}) are selling over 5 days. "
@@ -434,9 +457,9 @@ def narrative(records: list[dict], fo: list[dict]) -> dict:
         pattern = "mixed"
         sentences.append("No clear institutional direction over the last 5 days.")
 
-    sentences.append(f"Trend: {a['trend']['fii']}; {a['trend']['dii']}. "
-                     f"FII has been {a['streak']['fii']['direction']} for {a['streak']['fii']['days']} session(s); "
-                     f"DII for {a['streak']['dii']['days']}.")
+    sentences.append(f"5-day trend: {a['trend']['fii']}; {a['trend']['dii']}. "
+                     f"Latest session: {_streak_phrase('FII', a['streak']['fii'])}; "
+                     f"{_streak_phrase('DII', a['streak']['dii']).lower()}.")
 
     f = fo_analyse(fo)
     if f.get("days"):

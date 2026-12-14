@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { Panel, Empty } from '../components/ui.jsx';
 import { fmtDate } from '../dates.js';
+import { grouped, localeFor } from '../numfmt.js';
 
 const FILTERS = [
   ['all', 'All'],
@@ -12,6 +13,16 @@ const IMPACT_TONE = { high: 'red', medium: 'amber', low: 'dim' };
 
 function signClass(pct) {
   return pct > 0 ? 'up' : pct < 0 ? 'down' : 'neutral';
+}
+
+// published_at is an IST ISO string from the server, or null when the feed's date could not be read.
+function newsTime(iso) {
+  if (!iso) return 'date unknown';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return 'date unknown';
+  const day = fmtDate(d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }));
+  const time = d.toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' });
+  return `${day} ${time}`;
 }
 
 export default function Markets() {
@@ -45,16 +56,18 @@ export default function Markets() {
     (filter === 'medium' && (i.impact === 'high' || i.impact === 'medium'));
   const items = news.filter(pass);
 
-  // Group global indices by region, with a header row when the region changes.
+  // Group global indices by region, one header per region, in the order each region first appears.
+  // Rows of a region are kept together, so a region never gets a second header further down.
   const grouped = [];
   if (Array.isArray(global)) {
-    let last = null;
+    const byRegion = new Map();
     for (const r of global) {
-      if (r.region !== last) {
-        grouped.push({ header: r.region });
-        last = r.region;
-      }
-      grouped.push({ row: r });
+      if (!byRegion.has(r.region)) byRegion.set(r.region, []);
+      byRegion.get(r.region).push(r);
+    }
+    for (const [region, rows] of byRegion) {
+      grouped.push({ header: region });
+      for (const r of rows) grouped.push({ row: r });
     }
   }
 
@@ -93,7 +106,7 @@ export default function Markets() {
                       <td>
                         {g.row.name} <span className="dim">{g.row.country}</span>
                       </td>
-                      <td className="num">{Number(g.row.price).toLocaleString('en-IN')}</td>
+                      <td className="num">{grouped(Number(g.row.price), 2, localeFor(g.row.country))}</td>
                       <td className={`num ${signClass(g.row.change_pct)}`}>
                         {g.row.change > 0 ? '+' : ''}
                         {g.row.change}
@@ -174,9 +187,7 @@ export default function Markets() {
                 <div className="grow-min">
                   <a href={i.link} target="_blank" rel="noopener noreferrer">{i.title}</a>
                   <div className="dim tiny">
-                    {i.source} · {i.ts ? fmtDate(new Date(i.ts).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })) + ' ' + new Date(i.ts).toLocaleString('en-IN', {
-                      timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit',
-                    }) : ''}
+                    {i.source} · {newsTime(i.published_at)}
                   </div>
                   {i.sentiment && (
                     <div className="tiny">

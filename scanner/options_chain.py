@@ -147,13 +147,18 @@ def implied_vol(price: float, spot: float, strike: float, t: float, is_call: boo
     lo, hi = 1e-4, 5.0
     if bs_price(spot, strike, t, r, hi, is_call) < price:
         return None
+    # If even the lowest volatility prices above the market, the time value is too small to solve.
+    # Bisection would then return the floor (0.01%), which is not a real IV.
+    if bs_price(spot, strike, t, r, lo, is_call) >= price:
+        return None
     for _ in range(80):
         mid = (lo + hi) / 2
         if bs_price(spot, strike, t, r, mid, is_call) < price:
             lo = mid
         else:
             hi = mid
-    return round((lo + hi) / 2 * 100, 2)
+    iv_pct = round((lo + hi) / 2 * 100, 2)
+    return iv_pct if iv_pct >= 0.5 else None
 
 
 # ── Chain metrics ────────────────────────────────────────────────

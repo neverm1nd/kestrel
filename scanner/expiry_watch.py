@@ -53,13 +53,15 @@ def gamma_alert(latest: dict | None) -> dict:
     cw, pw = latest.get("call_wall"), latest.get("put_wall")
     reasons = []
     dist = None
+    # Every figure comes from the same stored chain reading, and the copy says when it was taken.
+    when = str(latest.get("ts") or "")[11:16] or "latest"
     if mp:
         dist = round((spot - mp) / mp * 100, 2)
         if abs(dist) <= NEAR_MP_PCT:
-            reasons.append(f"spot is {dist:+.2f}% from max pain")
+            reasons.append(f"spot {spot:,.0f} is {dist:+.2f}% from max pain {mp:,.0f} ({when})")
     if cw and spot > cw:
-        reasons.append(f"spot is above the call wall {cw:,.0f}")
+        reasons.append(f"spot {spot:,.0f} is above the call wall {cw:,.0f} ({when})")
     if pw and spot < pw:
-        reasons.append(f"spot is below the put wall {pw:,.0f}")
+        reasons.append(f"spot {spot:,.0f} is below the put wall {pw:,.0f} ({when})")
     return {**base, "active": bool(reasons), "reasons": reasons, "dist_max_pain_pct": dist,
             "call_wall": cw, "put_wall": pw, "as_of": latest.get("ts")}

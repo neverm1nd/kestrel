@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '../api.js';
 import { Panel, Btn, Empty, Select } from '../components/ui.jsx';
+import { signed } from '../numfmt.js';
 
 // Read-only view of the level scanner's files. Descriptive only, not signals.
 
@@ -111,7 +112,17 @@ export default function Levels() {
         <Btn tone={view === 'ins' ? 'amber' : ''} onClick={() => setView('ins')}>Insights</Btn>
         <Btn tone={view === 'scan' ? 'amber' : ''} onClick={() => setView('scan')}>Scan</Btn>
         <Btn tone={view === 'bt' ? 'amber' : ''} onClick={() => setView('bt')}>Backtest</Btn>
-        <span className="dim tiny">Descriptive only: chart structure, not buy or sell signals. Rules: docs\levels_rules.md</span>
+        <span className="dim tiny">Descriptive only: chart structure, not buy or sell signals.</span>
+        <details className="rules-drawer">
+          <summary className="dim tiny">How the levels are built</summary>
+          <div className="muted tiny" style={{ maxWidth: 720, lineHeight: 1.6, marginTop: 6 }}>
+            <p>Descriptive only: the scanner reports chart structure and never says buy or sell.</p>
+            <p>Universe: 219 NSE stocks with futures, plus NIFTY, BANKNIFTY, FINNIFTY, MIDCPNIFTY, NIFTY NEXT 50 and SENSEX.</p>
+            <p>Daily candles come from Kite, about 10 years of history. Weekly and monthly candles are built from the dailies.</p>
+            <p>No look-ahead: a weekly or monthly bar counts only once it is complete. The current week or month is shown as provisional.</p>
+            <p>Settings are fixed in the code and are not tuned per stock.</p>
+          </div>
+        </details>
         <span className="grow" />
         <Btn onClick={loadAll}>{'↻'} Reload files</Btn>
       </div>
@@ -291,7 +302,7 @@ function Scan({ scan }) {
               <thead>
                 <tr>
                   {cols.map((c) => (
-                    <th key={c.k} className={c.n ? 'num' : ''} onClick={() => sortBy(c.k)} style={{ cursor: 'pointer' }}>
+                    <th key={c.k} className={c.n ? 'num' : ''} onClick={() => sortBy(c.k)} style={{ cursor: 'pointer', whiteSpace: 'nowrap', minWidth: c.k === 'in' ? 130 : undefined }}>
                       {c.h}
                       {sort.key === c.k ? (sort.dir > 0 ? ' ▲' : ' ▼') : ''}
                     </th>
@@ -433,7 +444,7 @@ function Backtest({ bt, setBt }) {
   return (
     <>
       <div className="toolbar wrap">
-        <Select value={bt.run} onChange={loadRun} options={(bt.runs || []).slice().reverse().map((n) => [n, n])} className="input" />
+        <Select value={bt.run} onChange={loadRun} options={(bt.runs || []).slice().reverse().map((n) => [n, n])} className="input run-select" />
         <Select value={String(h)} onChange={(v) => setH(Number(v))} options={[['5', '5-day horizon'], ['20', '20-day horizon'], ['60', '60-day horizon']]} className="input small-input" />
         {bt.holdout && <span className="badge amber">HOLDOUT RUN</span>}
       </div>
@@ -584,7 +595,7 @@ function Backtest({ bt, setBt }) {
                               : null;
                           return (
                             <td key={y} className="num" title={c ? c.n_events + ' events' : ''}>
-                              {d === null ? '' : (d > 0 ? '+' : '') + d.toFixed(2)}
+                              {d === null ? '' : signed(d, 2)}
                             </td>
                           );
                         })}

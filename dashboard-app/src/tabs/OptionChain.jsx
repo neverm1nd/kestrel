@@ -4,6 +4,7 @@ import { useStore } from '../store.jsx';
 import { Btn, Empty, Select } from '../components/ui.jsx';
 import { useLiveTicks, LiveBadge } from '../live.jsx';
 import { fmtDate } from '../dates.js';
+import { grouped } from '../numfmt.js';
 
 const UNDERLYINGS = [
   ['NIFTY', 'NIFTY 50'],
@@ -134,6 +135,24 @@ export default function OptionChain() {
   );
 }
 
+// Live ticks override REST values only where they carry a number. Quote-mode ticks have no OI.
+function withLive(leg, tick) {
+  if (!leg) return null;
+  const out = { ...leg };
+  for (const [k, v] of Object.entries(tick || {})) {
+    if (v !== null && v !== undefined) out[k] = v;
+  }
+  return out;
+}
+
+// '—' means the strike has no contract on this side. 'n/a' means the contract exists but its IV can't be solved
+// (deep in the money: the price is almost all intrinsic value).
+function ivCell(leg) {
+  if (!leg) return '—';
+  if (leg.iv) return `${leg.iv}%`;
+  return <span title="Deep in the money: IV can't be solved from this price">n/a</span>;
+}
+
 function ChainTable({ d, ticks }) {
   return (
     <div className="table-wrap">
@@ -158,8 +177,8 @@ function ChainTable({ d, ticks }) {
         </thead>
         <tbody>
           {d.rows.map((r) => {
-            const c = r.call && { ...r.call, ...(ticks[r.call.token] || {}) };
-            const p = r.put && { ...r.put, ...(ticks[r.put.token] || {}) };
+            const c = withLive(r.call, ticks[r.call?.token]);
+            const p = withLive(r.put, ticks[r.put?.token]);
             const cw = c ? ((c.oi / d.max_call_oi) * 100).toFixed(1) : 0;
             const pw = p ? ((p.oi / d.max_put_oi) * 100).toFixed(1) : 0;
             const cd = c && c.oi_change_pct !== null ? c.oi_change_pct : null;
@@ -171,14 +190,18 @@ function ChainTable({ d, ticks }) {
                   <span>{c ? fmtN(c.oi) : '—'}</span>
                 </td>
                 <td className={`num ${changeTone(cd)}`}>{fmtPct(cd)}</td>
-                <td className="num strong">{c ? fmtN(c.ltp) : '—'}</td>
-                <td className="num muted">{c && c.iv ? c.iv + '%' : '—'}</td>
+                <td className="num strong">{c ? grouped(c.ltp, 2) : '—'}</td>
+                <td className="num muted">{ivCell(c)}</td>
                 <td className="center strong nowrap">
                   {fmtN(r.strike)}
-                  {r.strike === d.max_pain && <span className="purple" title="Max pain"> ◆</span>}
+                  {r.strike === d.max_pain && (
+                    <span className="purple" title="Max pain: the strike where option sellers lose the least at expiry">
+                      {' '}◆
+                    </span>
+                  )}
                 </td>
-                <td className="num muted">{p && p.iv ? p.iv + '%' : '—'}</td>
-                <td className="num strong">{p ? fmtN(p.ltp) : '—'}</td>
+                <td className="num muted">{ivCell(p)}</td>
+                <td className="num strong">{p ? grouped(p.ltp, 2) : '—'}</td>
                 <td className={`num ${changeTone(pd)}`}>{fmtPct(pd)}</td>
                 <td className="num oi-put">
                   <div className="oi-bar put" style={{ width: `${pw}%` }} />
@@ -189,6 +212,9 @@ function ChainTable({ d, ticks }) {
           })}
         </tbody>
       </table>
+      <div className="muted tiny" style={{ padding: '8px 4px' }}>
+        <span className="purple">◆</span> max pain strike · n/a = IV can't be solved (deep in the money) · — = no contract at this strike
+      </div>
     </div>
   );
 }

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { useStore } from '../store.jsx';
 import { Panel, Btn, Badge, Empty } from '../components/ui.jsx';
+import TelegramLog from './TelegramLog.jsx';
 
 export default function Settings() {
   const { kite, log, refreshKite, syncAll, logs } = useStore();
@@ -156,6 +157,7 @@ export default function Settings() {
           )}
         </div>
       </Panel>
+      <TelegramLog />
     </div>
   );
 }

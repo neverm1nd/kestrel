@@ -3,12 +3,13 @@ import { api } from '../api.js';
 import { Panel, Empty, toneOf } from '../components/ui.jsx';
 import { useLiveTicks, LiveBadge } from '../live.jsx';
 import { fmtDate } from '../dates.js';
+import { fixed } from '../numfmt.js';
 
 const REFRESH_MS = 10000;
 
 const fmt = (n) =>
   n === null || n === undefined ? '—' : Number(n).toLocaleString('en-IN', { maximumFractionDigits: 2 });
-const pct = (n) => (n === null || n === undefined ? '—' : (n > 0 ? '+' : '') + n + '%');
+const pct = (n) => (n === null || n === undefined ? '—' : (n > 0 ? '+' : '') + fixed(n, 2) + '%');
 const signed = (n) => (n > 0 ? '+' : '') + n;
 // Sign from the number, then format: '+1,234.50'.
 const sgnFmt = (n) => (n > 0 ? '+' : '') + fmt(n);

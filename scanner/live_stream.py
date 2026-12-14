@@ -61,13 +61,15 @@ class LiveStream:
                 tok = t.get("instrument_token")
                 if tok is None:
                     continue
-                self.ticks[tok] = {
+                # Quote mode sends no open interest. Leave out missing fields rather than send null,
+                # so a null never overwrites a value fetched another way.
+                tick = {
                     "ltp": t.get("last_price"),
                     "oi": t.get("oi"),
                     "volume": t.get("volume_traded"),
                     "close": (t.get("ohlc") or {}).get("close"),
-                    "ts": now,
                 }
+                self.ticks[tok] = {k: v for k, v in tick.items() if v is not None} | {"ts": now}
 
     def snapshot(self, toks) -> dict:
         with self._lock:

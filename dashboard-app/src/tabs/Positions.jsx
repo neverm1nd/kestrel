@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { useStore } from '../store.jsx';
-import { Panel, Btn, Badge, DataTable, Empty, Metric, money, signedMoney, toneOf } from '../components/ui.jsx';
+import { Panel, Btn, Badge, DataTable, Empty, Metric, money, toneOf } from '../components/ui.jsx';
 import { fmtDate } from '../dates.js';
+import { nseOpen, runningLabel } from '../marketHours.js';
+import { fixed } from '../numfmt.js';
 
 const RISK_MS = 600000;
 const ACCOUNT_MS = 30000;
@@ -181,7 +183,7 @@ export default function Positions() {
 
       <div className="grid-2">
         <Panel title="Position Monitor"
-          badge={<Badge tone={monitorRunning ? 'green' : 'red'}>{monitorRunning ? 'RUNNING' : 'STOPPED'}</Badge>}
+          badge={<Badge tone={monitorRunning && nseOpen() ? 'green' : monitorRunning ? 'amber' : 'red'}>{runningLabel(monitorRunning, nseOpen())}</Badge>}
           actions={<>
             <Btn tone="green" small onClick={startMonitor}>Start</Btn>
             <Btn tone="red" small onClick={stopMonitor}>Stop</Btn>
@@ -215,7 +217,7 @@ export default function Positions() {
                 { key: 'tradingsymbol', label: 'Symbol' },
                 { key: 'quantity', label: 'Qty', num: true },
                 { key: 'average_price', label: 'Avg Price', num: true },
-                { key: 'last_price', label: 'LTP', num: true, render: (p) => p.last_price || '--' },
+                { key: 'last_price', label: 'LTP', num: true, render: (p) => (p.last_price ? fixed(p.last_price, 2) : '--') },
                 { key: 'pnl', label: 'P&L', num: true, tone: (p) => toneOf(p.pnl), render: (p) => money(p.pnl) },
               ]}
               rows={kitePos}
@@ -239,7 +241,7 @@ export default function Positions() {
               { key: 'tradingsymbol', label: 'Symbol' },
               { key: 'transaction_type', label: 'Type', tone: (o) => (o.transaction_type === 'BUY' ? 'up' : 'down') },
               { key: 'quantity', label: 'Qty', num: true },
-              { key: 'price', label: 'Price', num: true, render: (o) => o.price || o.average_price || '--' },
+              { key: 'price', label: 'Price', num: true, render: (o) => (o.price || o.average_price ? fixed(o.price || o.average_price, 2) : '--') },
               {
                 key: 'status',
                 label: 'Status',
@@ -264,7 +266,7 @@ function LiveRisk({ d }) {
   return (
     <>
       <div className="muted" style={{ marginBottom: 8 }}>
-        P&amp;L <b className={toneOf(s.total_pnl)}>{money(s.total_pnl)}</b> · limit {money(s.limit)} · used{' '}
+        P&amp;L <b className={toneOf(s.total_pnl)}>{money(s.total_pnl)}</b> · limit {money(-Math.abs(s.limit))} · used{' '}
         {s.limit_used_pct}% · net delta {s.net_delta_units}
         {s.breached && <b className="red-text"> · LIMIT BREACHED</b>}
         <span> · updated {(d.updated_at || '').substring(11, 19)}</span>
@@ -324,15 +326,15 @@ function AccountView({ a }) {
         {tile('Account value', rupees(a.account_value))}
         {tile('Cash available', rupees(a.cash_available))}
         {tile('Holdings value', rupees(a.holdings_value))}
-        {tile('Today (Kite)', '₹ ' + signedMoney(a.today_pnl), toneOf(a.today_pnl))}
-        {tile('Unrealised', '₹ ' + signedMoney(a.unrealised_pnl), toneOf(a.unrealised_pnl))}
+        {tile('Today (Kite)', money(a.today_pnl), toneOf(a.today_pnl))}
+        {tile('Unrealised', money(a.unrealised_pnl), toneOf(a.unrealised_pnl))}
       </div>
       <div className="muted" style={{ margin: '12px 0 8px' }}>Realised P&amp;L · recorded by Kestrel</div>
       <div className="tile-grid">
         {periods.map((k) => {
           const p = a.pnl[k];
           const label = k === 'ytd' ? 'YTD' : k.charAt(0).toUpperCase() + k.slice(1);
-          return tile(label, '₹ ' + signedMoney(p.pnl), toneOf(p.pnl), `${p.trades} trades · since ${fmtDate(p.since)}`);
+          return tile(label, money(p.pnl), toneOf(p.pnl), `${p.trades} trades · since ${fmtDate(p.since)}`);
         })}
       </div>
       <div className="fine-print">

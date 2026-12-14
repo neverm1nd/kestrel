@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { spotVsMaxPain, ivRv } from '../levels.js';
 import { api } from '../api.js';
 import { Panel, Metric } from '../components/ui.jsx';
 import { isOutlier } from './OIScanner.jsx';
@@ -72,6 +73,27 @@ function regimeOf(vix) {
   if (vix < VIX_LOW) return { key: 'low', ...REGIMES.low };
   if (vix <= VIX_HIGH) return { key: 'normal', ...REGIMES.normal };
   return { key: 'high', ...REGIMES.high };
+}
+
+// Share of the score for each factor that has data, rounded so the shares add to exactly 100.
+// Factors without data get null, so the displayed weights always match the bias.
+export function factorShares(factors) {
+  const usable = factors.map((f) => f.weight > 0 && f.vote !== null);
+  const total = factors.reduce((s, f, i) => s + (usable[i] ? f.weight : 0), 0);
+  if (!total) return factors.map(() => null);
+  const raw = factors.map((f, i) => (usable[i] ? (f.weight / total) * 100 : null));
+  const out = raw.map((r) => (r === null ? null : Math.floor(r)));
+  let rest = 100 - out.reduce((s, v) => s + (v ?? 0), 0);
+  const order = raw
+    .map((r, i) => i)
+    .filter((i) => raw[i] !== null)
+    .sort((a, b) => raw[b] - out[b] - (raw[a] - out[a]));
+  for (const i of order) {
+    if (rest <= 0) break;
+    out[i] += 1;
+    rest -= 1;
+  }
+  return out;
 }
 
 // Weighted average over the factors that have a reading. Missing factors (n/a, e.g. the option chain
@@ -188,7 +210,9 @@ export default function DayTrend() {
     const pcrMove = pcrDelta === null ? null : pcrDelta > PCR_DELTA ? 1 : pcrDelta < -PCR_DELTA ? -1 : 0;
     const pcrVotes = [pcrLevel, pcrMove].filter((v) => v !== null);
 
-    const mpPct = chain?.spot_vs_max_pain?.pct;
+    // One chain reading for max pain, its spot and the walls, so this matches Dashboard and Proposals.
+    const liveChain = ctx?.live || null;
+    const mpPct = spotVsMaxPain(liveChain?.spot, liveChain?.max_pain);
 
     // Only outliers count: a clear move in price and in OI, not a near-zero flip.
     const oiRows = rowsOf(val(oi));
@@ -258,7 +282,7 @@ export default function DayTrend() {
         key: 'maxpain',
         name: 'Spot vs max pain (NIFTY)',
         reading: isNum(mpPct)
-          ? pctText(mpPct) + ' from max pain'
+          ? pctText(mpPct) + ' from max pain (chain ' + (liveChain?.ts?.slice(11, 16) || 'stored') + ')'
           : isNum(ctx?.prev_close?.max_pain)
             ? `Prev Close max pain ${Math.round(ctx.prev_close.max_pain).toLocaleString('en-IN')} (no live spot check)`
             : 'no option chain',
@@ -295,6 +319,7 @@ export default function DayTrend() {
       vol: val(volEdge),
       breadth,
       prevClose: ctx?.prev_close || null,
+      live: liveChain,
       expiry: expiryStatus,
       pinBoost,
       catalyst: val(catRes),
@@ -306,7 +331,7 @@ export default function DayTrend() {
 
     // Record this read on the server, so trades logged later can copy the read in effect at their entry.
     const bias0 = biasOf(list);
-    const spread0 = isNum(val(volEdge)?.iv_rv_spread) ? val(volEdge).iv_rv_spread : null;
+    const spread0 = ivRv(val(volEdge)?.iv, val(volEdge)?.rv30).spread;
     const tag0 = regimeTag(bias0.score, spread0);
     api('/api/daytrend/snapshot', {
       method: 'POST',
@@ -347,11 +372,12 @@ export default function DayTrend() {
 
   if (!state) return <Panel><div className="muted">Loading the day's inputs...</div></Panel>;
 
-  const { factors, regime, context, vol, breadth, prevClose, expiry, pinBoost, catalyst } = state;
+  const { factors, regime, context, vol, breadth, prevClose, expiry, pinBoost, catalyst, live } = state;
   const bias = biasOf(factors);
   const active = factors.filter((f) => f.weight > 0).length;
+  const shares = factorShares(factors);
   const score = bias.score;
-  const spread = isNum(vol?.iv_rv_spread) ? vol.iv_rv_spread : null;
+  const spread = ivRv(vol?.iv, vol?.rv30).spread;
   const tag = regimeTag(score, spread);
   const st = vol?.straddle;
 
@@ -427,25 +453,31 @@ export default function DayTrend() {
           <Metric
             label="Max pain"
             value={
-              isNum(st?.max_pain) ? fmtPts(st.max_pain) : isNum(prevClose?.max_pain) ? fmtPts(prevClose.max_pain) : '--'
+              isNum(live?.max_pain) ? fmtPts(live.max_pain) : isNum(st?.max_pain) ? fmtPts(st.max_pain) : isNum(prevClose?.max_pain) ? fmtPts(prevClose.max_pain) : '--'
             }
             sub={
-              isNum(st?.max_pain)
-                ? st.max_pain_inside === undefined ? '' : st.max_pain_inside ? 'inside the range' : 'outside the range'
-                : isNum(prevClose?.max_pain) ? `Prev Close ${fmtDate(prevClose.day)}` : ''
+              isNum(live?.max_pain)
+                ? `chain ${live.ts?.slice(11, 16) || ''}`
+                : isNum(st?.max_pain)
+                  ? st.max_pain_inside === undefined ? '' : st.max_pain_inside ? 'inside the range' : 'outside the range'
+                  : isNum(prevClose?.max_pain) ? `Prev Close ${fmtDate(prevClose.day)}` : ''
             }
           />
           <Metric
             label="Call / put wall"
             value={
-              isNum(st?.call_wall) || isNum(st?.put_wall)
+              isNum(live?.call_wall) || isNum(live?.put_wall)
+                ? `${fmtPts(live.call_wall)} / ${fmtPts(live.put_wall)}`
+                : isNum(st?.call_wall) || isNum(st?.put_wall)
                 ? `${fmtPts(st.call_wall)} / ${fmtPts(st.put_wall)}`
                 : isNum(prevClose?.call_wall) || isNum(prevClose?.put_wall)
                   ? `${fmtPts(prevClose.call_wall)} / ${fmtPts(prevClose.put_wall)}`
                   : '--'
             }
             sub={
-              st?.call_wall_inside !== undefined
+              isNum(live?.put_wall) || isNum(live?.call_wall)
+                ? `chain ${live.ts?.slice(11, 16) || ''}`
+                : st?.call_wall_inside !== undefined
                 ? `call wall ${st.call_wall_inside ? 'inside' : 'outside'} · put wall ${st.put_wall_inside ? 'inside' : 'outside'}`
                 : prevClose
                   ? `Prev Close ${fmtDate(prevClose.day)}`
@@ -498,16 +530,18 @@ export default function DayTrend() {
           <thead>
             <tr>
               <th>Factor</th>
-              <th>Weight</th>
+              <th title="Share of the score among factors with data. Sums to 100%.">Weight (with data)</th>
               <th>Reading</th>
               <th>Vote</th>
             </tr>
           </thead>
           <tbody>
-            {factors.map((f) => (
+            {factors.map((f, i) => (
               <tr key={f.key}>
                 <td className="strong">{f.name}</td>
-                <td className={f.weight > 0 ? '' : 'dim'}>{f.weight}%</td>
+                <td className={shares[i] === null ? 'dim' : ''}>
+                  {shares[i] === null ? (f.weight > 0 ? 'no data' : 'off') : `${shares[i]}%`}
+                </td>
                 <td className="muted">
                   {f.reading}
                   {f.action === 'scan' && (

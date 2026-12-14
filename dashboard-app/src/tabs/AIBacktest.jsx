@@ -63,6 +63,20 @@ function inline(s) {
   });
 }
 
+// The last five weekdays up to today, in IST, as YYYY-MM-DD. Exchange holidays are not known here.
+function lastFiveWeekdays() {
+  const today = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
+  const pad = (n) => String(n).padStart(2, '0');
+  const iso = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const days = [];
+  const d = new Date(today);
+  while (days.length < 5) {
+    if (d.getDay() !== 0 && d.getDay() !== 6) days.unshift(iso(d));
+    d.setDate(d.getDate() - 1);
+  }
+  return [days[0], days[days.length - 1]];
+}
+
 export default function AIBacktest() {
   const { log } = useStore();
   const [status, setStatus] = useState({ tone: 'dim', text: 'Checking...' });
@@ -71,8 +85,9 @@ export default function AIBacktest() {
   const [busy, setBusy] = useState(false);
   const [charts, setCharts] = useState([]);
   const [sessionId, setSessionId] = useState(() => 'sess_' + Date.now());
-  const [spikeStart, setSpikeStart] = useState('2026-10-26');
-  const [spikeEnd, setSpikeEnd] = useState('2026-10-30');
+  const [spikeRange] = useState(lastFiveWeekdays);
+  const [spikeStart, setSpikeStart] = useState(spikeRange[0]);
+  const [spikeEnd, setSpikeEnd] = useState(spikeRange[1]);
   const [spikeBusy, setSpikeBusy] = useState(false);
   const [spikeStatus, setSpikeStatus] = useState('');
   const seq = useRef(1);

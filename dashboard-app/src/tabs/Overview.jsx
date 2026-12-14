@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { formatINR, pnlClass } from '../format.js';
 import { biasOf, regimeTag } from './DayTrend.jsx';
+import { ivRv, spotVsMaxPain, pctText } from '../levels.js';
+import { grouped, signed } from '../numfmt.js';
 
 // Live cockpit. Reads the Day Trend view (the same numbers the Day Trend screen shows), Kite, and the
 // order manager. Nothing here places an order by itself; Approve and Reject call the Trade tab's endpoints.
@@ -51,7 +53,7 @@ function fmtCountdown(sec) {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
-const pct = (n) => (isNum(n) ? (n >= 0 ? '+' : '') + n.toFixed(2) + '%' : '--');
+const pct = pctText;
 const num = (n, d = 2) => (isNum(n) ? n.toFixed(d) : '--');
 const isNum = (n) => typeof n === 'number' && Number.isFinite(n);
 
@@ -60,7 +62,9 @@ export default function Overview({ onNavigate }) {
   const [snap, setSnap] = useState(null);
   const [view, setView] = useState(null); // Day Trend view, cached and live
   const [risk, setRisk] = useState(null);
-  const [margins, setMargins] = useState(null);
+  const [ve, setVe] = useState(null); // live volatility edge: same feed as Day Trend
+  const [opt, setOpt] = useState(null); // latest stored NIFTY chain reading: same source as Day Trend and Proposals
+  const [funds, setFunds] = useState(null); // /api/live/funds: the one source for margin and MTM
   const [liveRisk, setLiveRisk] = useState(null);
   const [expiry, setExpiry] = useState(null);
   const [pending, setPending] = useState([]);
@@ -83,7 +87,9 @@ export default function Overview({ onNavigate }) {
       }),
       grab('/api/live/snapshot', setSnap),
       grab('/api/risk', setRisk),
-      grab('/api/live/margins', setMargins),
+      grab('/api/live/funds', setFunds),
+      grab('/api/volatility/edge', setVe),
+      grab('/api/market/option-context', setOpt),
       grab('/api/live/risk', setLiveRisk),
       grab('/api/expiry/status', setExpiry),
       grab('/api/trade/proposals?status=pending', (rows) => {
@@ -108,7 +114,9 @@ export default function Overview({ onNavigate }) {
   const factors = view?.factors || [];
   const bias = biasOf(factors);
   const vol = view?.vol || null;
-  const spread = isNum(vol?.iv_rv_spread) ? vol.iv_rv_spread : null;
+  // IV and RV from the live feed when it answers, else the saved view. The spread is computed from them.
+  const ivr = ivRv(isNum(ve?.iv) ? ve.iv : vol?.iv, isNum(ve?.rv30) ? ve.rv30 : vol?.rv30);
+  const spread = ivr.spread;
   const tag = regimeTag(bias.score, spread);
   const straddle = vol?.straddle || null;
   // One VIX for the whole screen: live if available, otherwise the Day Trend VIX.
@@ -117,8 +125,10 @@ export default function Overview({ onNavigate }) {
   const nifty = isNum(snap?.nifty_spot) && snap.nifty_spot > 0 ? snap.nifty_spot : null;
   const bnf = isNum(snap?.banknifty_spot) && snap.banknifty_spot > 0 ? snap.banknifty_spot : null;
   // Persisted in the saved Day Trend view: the 09:20 straddle capture stores max pain inside vol.straddle.
-  const maxPain = isNum(straddle?.max_pain) ? straddle.max_pain : isNum(vol?.max_pain) ? vol.max_pain : null;
-  const mpDist = nifty && maxPain ? ((nifty - maxPain) / maxPain) * 100 : null;
+  // Max pain and its spot come from one chain reading. Falls back to the 09:20 straddle when none is stored.
+  const liveChain = opt?.live || null;
+  const maxPain = isNum(liveChain?.max_pain) ? liveChain.max_pain : isNum(straddle?.max_pain) ? straddle.max_pain : null;
+  const mpDist = spotVsMaxPain(liveChain?.spot, liveChain?.max_pain);
   const niftyExp = expiry?.expiries?.find((e) => e.underlying === 'NIFTY');
   const scan = nextScan(now);
   const entry = entryWindow(now);
@@ -126,13 +136,11 @@ export default function Overview({ onNavigate }) {
   const s = risk?.state || {};
   const dd = s.drawdown_pct || 0;
   const ddColor = dd < 5 ? 'var(--green)' : dd < 10 ? 'var(--amber)' : 'var(--red)';
-  const eq = margins?.equity || {};
-  const avail = eq.available?.live_balance;
-  const used = eq.utilised?.debits;
-  const mtm = isNum(eq.utilised?.m2m_realised) && isNum(eq.utilised?.m2m_unrealised)
-    ? eq.utilised.m2m_realised + eq.utilised.m2m_unrealised
-    : liveRisk?.summary?.total_pnl ?? null;
-  const usedPct = isNum(avail) && isNum(used) && used + avail > 0 ? (used / (used + avail)) * 100 : null;
+  const fundsOk = funds?.authenticated !== false && isNum(funds?.available);
+  const avail = fundsOk ? funds.available : null;
+  const used = fundsOk ? funds.used_margin : null; // clamped at 0 in core/kite_funds.py
+  const mtm = fundsOk && isNum(funds.intraday_mtm) ? funds.intraday_mtm : null;
+  const usedPct = fundsOk && isNum(funds.used_pct) ? funds.used_pct : null;
   const blockedChecks = (risk?.checks || []).filter((c) => c.passed === false || c.ok === false);
 
   // ---- Actions ----
@@ -199,7 +207,7 @@ export default function Overview({ onNavigate }) {
             IV−RV {num(spread)} · IVP {isNum(vol?.ivp) ? vol.ivp.toFixed(0) + '%' : '--'}
           </div>
           <div className="muted tiny">
-            1-SD range {straddle && nifty !== null ? `${num(straddle.lower, 0)} to ${num(straddle.upper, 0)}` : '--'}
+            1-SD range {straddle && nifty !== null ? `${grouped(straddle.lower, 0)} to ${grouped(straddle.upper, 0)}` : '--'}
           </div>
         </section>
         <section className="metric">
@@ -225,12 +233,12 @@ export default function Overview({ onNavigate }) {
             <div className="empty">No Day Trend view yet. Open the Day Trend tab once today.</div>
           ) : (
             <div className="metric-grid four">
-              <Metric label="Composite score" value={bias.score === null ? '--' : (bias.score > 0 ? '+' : '') + bias.score.toFixed(2)} sub={bias.label} />
+              <Metric label="Composite score" value={bias.score === null ? '--' : signed(bias.score, 2)} sub={bias.label} />
               <Metric label="Strategy tag" value={tag ? tag.label : '--'} small sub={tag?.note} />
-              <Metric label="IV − RV spread" value={num(spread)} sub={`IV ${num(vol?.iv)} · RV ${num(vol?.rv30)}`} />
+              <Metric label="IV − RV spread" value={num(spread)} sub={`IV ${num(ivr.iv)} · RV ${num(ivr.rv)}`} />
               <Metric label="IV percentile" value={isNum(vol?.ivp) ? vol.ivp.toFixed(0) + '%' : '--'} sub={vol?.ivp_samples ? `of ${vol.ivp_samples} sessions` : ''} />
-              <Metric label="1-SD expected move" value={straddle ? `±${num(straddle.expected_move, 0)} pts` : '--'}
-                sub={straddle ? `${num(straddle.lower, 0)} to ${num(straddle.upper, 0)}` : ''} />
+              <Metric label="1-SD expected move" value={straddle ? `±${grouped(straddle.expected_move, 0)} pts` : '--'}
+                sub={straddle ? `${grouped(straddle.lower, 0)} to ${grouped(straddle.upper, 0)}` : ''} />
               <Metric label="Max pain" value={maxPain ? maxPain.toLocaleString('en-IN') : '--'} sub={mpDist === null ? '' : `spot ${pct(mpDist)} from max pain`} />
             </div>
           )}
@@ -239,7 +247,7 @@ export default function Overview({ onNavigate }) {
               {busy === 'gen' ? 'Checking…' : 'Generate NIFTY proposal'}
             </button>
             <button type="button" className="btn" onClick={() => onNavigate?.('trade')}>Open Trade tab</button>
-            <span className="muted tiny">Uses the Day Trend bias ({bias.score === null ? 'none' : (bias.score > 0 ? '+' : '') + bias.score.toFixed(2)}).</span>
+            <span className="muted tiny">Uses the Day Trend bias ({bias.score === null ? 'none' : signed(bias.score, 2)}).</span>
           </div>
           {msg && <div className="muted tiny" style={{ marginTop: 8 }}>{msg}</div>}
         </div>
@@ -256,6 +264,11 @@ export default function Overview({ onNavigate }) {
                 {risk.can_trade ? 'CAN TRADE' : 'BLOCKED'}
               </button>
             )}
+            {risk && !risk.can_trade && (
+              <span className="muted tiny" title={risk.reason || ''} style={{ marginLeft: 8 }}>
+                {risk.reason ? risk.reason.split('.')[0] : 'no reason given'}
+              </span>
+            )}
           </header>
           <div className="panel-body">
             {canTradeOpen && risk && (
@@ -268,13 +281,13 @@ export default function Overview({ onNavigate }) {
               </div>
             )}
             <div className="metric-row">
-              <Metric label="Intraday MTM" value={formatINR(mtm || 0)} valueTone={pnlClass(mtm)} sub="realised + unrealised (Kite)" />
+              <Metric label="Intraday MTM" value={mtm === null ? '--' : formatINR(mtm)} valueTone={pnlClass(mtm)} sub="today, all Kite positions" />
               <Metric label="Monthly P&L" value={formatINR(s.monthly_pnl || 0)} valueTone={pnlClass(s.monthly_pnl)} />
             </div>
             <div className="metric-row">
               <Metric label="Available margin" value={isNum(avail) ? formatINR(avail) : '--'} sub="Kite funds" />
               <Metric label="Used margin" value={isNum(used) ? formatINR(used) : '--'}
-                sub={usedPct === null ? '' : `${usedPct.toFixed(0)}% of used + available`} />
+                sub={usedPct === null ? '' : `${usedPct.toFixed(1)}% of used + available`} />
             </div>
             <div className="risk-block">
               <div className="metric-label">Drawdown</div>

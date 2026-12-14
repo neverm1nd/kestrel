@@ -1,6 +1,17 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { Panel, Btn, Select } from '../components/ui.jsx';
+import { fixed } from '../numfmt.js';
+import { fmtDate } from '../dates.js';
+
+const FEATURE_LABELS = {
+  log_vix: 'VIX (log)',
+  log_rv10: '10-day realised vol (log)',
+  gap_z: 'opening gap (z-score)',
+  abs_gap_z: 'gap size (z-score)',
+};
+const featureLabel = (k) => FEATURE_LABELS[k] || String(k).replace(/_/g, ' ');
+const modelLabel = (m) => (!m || m === 'vix' ? 'VIX-based' : String(m).replace(/_/g, ' '));
 
 // Read-only: frequencies from the strike model. Not trade signals.
 const SYMBOLS = [['NIFTY', 'NIFTY'], ['SENSEX', 'SENSEX']];
@@ -20,7 +31,7 @@ export function oddsPct(p) {
   return (p * 100).toFixed(p < 0.1 ? 1 : 0) + '%';
 }
 
-const num = (v) => (typeof v === 'number' && isFinite(v) ? v.toFixed(2) : '—');
+const num = (v) => (typeof v === 'number' && isFinite(v) ? fixed(v, 2) : '—');
 
 export default function StrikeOdds() {
   const [latest, setLatest] = useState(null);
@@ -119,8 +130,8 @@ function OddsBody({ latest, live, symbol, entry }) {
               (last close{info.assumes_no_gap ? '; assumes no opening gap, recompute at the open' : ''})
             </span>
           )}
-          {' · '}model: {info.model_used || 'vix'} ({features.join(', ')}) · data to {info.as_of} · model run{' '}
-          {latest.generated || ''}
+          {' · '}Model: {modelLabel(info.model_used)} (inputs: {features.map(featureLabel).join(', ')}) · data to {fmtDate(info.as_of)}
+          {latest.generated ? ` · model run ${fmtDate(latest.generated)}` : ''}
         </div>
         {(latest.missing_inputs || []).length > 0 && (
           <div className="amber" style={{ marginTop: 4 }}>

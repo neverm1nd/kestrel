@@ -8,6 +8,21 @@ const PERIODS = [
   ['daily', 'Daily'],
 ];
 
+// Four columns for both rows, so Avg Loss stays beside Avg Win instead of wrapping onto its own line.
+const PERF_ROW = { display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 8 };
+
+function EmotionEmpty({ note }) {
+  return (
+    <div style={{ padding: '12px 4px' }}>
+      <div className="strong">No closed trades yet</div>
+      <div className="muted tiny" style={{ marginTop: 4 }}>
+        Emotion patterns appear once trades are exited. Record the emotion at entry on each trade.
+        {note && note !== 'No closed trades to analyze' ? ` (${note})` : ''}
+      </div>
+    </div>
+  );
+}
+
 export default function Analytics() {
   const [period, setPeriod] = useState('monthly');
   const [perf, setPerf] = useState(null);
@@ -38,6 +53,8 @@ export default function Analytics() {
   }, [loadEmotions]);
 
   const winRate = perf?.win_rate;
+  // Emotions come back as {message} when there are no closed trades, so only real entries count.
+  const emotionRows = emotions && !emotions.message ? Object.entries(emotions) : [];
 
   return (
     <div className="stack">
@@ -61,13 +78,13 @@ export default function Analytics() {
             <Empty>No performance data yet</Empty>
           ) : (
             <>
-              <div className="metric-row">
+              <div className="metric-row" style={PERF_ROW}>
                 <Metric label="Winners" value={perf.winners || 0} valueTone="up" small />
                 <Metric label="Losers" value={perf.losers || 0} valueTone="down" small />
                 <Metric label="Avg Win" value={money(perf.avg_win || 0)} valueTone="up" small />
                 <Metric label="Avg Loss" value={money(perf.avg_loss || 0)} valueTone="down" small />
               </div>
-              <div className="metric-row">
+              <div className="metric-row" style={PERF_ROW}>
                 <Metric label="Best Trade" value={money(perf.best_trade || 0)} valueTone="up" small />
                 <Metric label="Worst Trade" value={money(perf.worst_trade || 0)} valueTone="down" small />
                 <Metric label="Max Streak" value={`${perf.max_win_streak || 0}W / ${perf.max_loss_streak || 0}L`} small />
@@ -77,15 +94,15 @@ export default function Analytics() {
         </Panel>
 
         <Panel title="Emotion Analysis">
-          {!emotions || Object.keys(emotions).length === 0 ? (
-            <Empty>Trade with emotion tracking to see patterns</Empty>
+          {emotionRows.length === 0 ? (
+            <EmotionEmpty note={emotions?.message} />
           ) : (
-            Object.entries(emotions).map(([emotion, s]) => (
+            emotionRows.map(([emotion, s]) => (
               <div className="strategy-card static" key={emotion}>
                 <div className="strategy-name">{emotion}</div>
                 <div className="strategy-desc">
                   Trades: {s.count || 0} | Win Rate:{' '}
-                  {s.win_rate ? (s.win_rate * 100).toFixed(0) + '%' : '--'} | Avg P&amp;L: {money(s.avg_pnl || 0)}
+                  {typeof s.win_rate === 'number' ? s.win_rate.toFixed(0) + '%' : '--'} | Avg P&amp;L: {money(s.avg_pnl || 0)}
                 </div>
               </div>
             ))

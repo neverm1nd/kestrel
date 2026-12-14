@@ -25,8 +25,6 @@ export default function ExpiryTools() {
       <ExpiryRead onSpot={setSpot} />
       <Payoff spot={spot} setSpot={setSpot} />
       <Greeks />
-      <TelegramLog />
-      <JournalStats />
     </div>
   );
 }
@@ -99,19 +97,31 @@ function ExpiryView({ d }) {
   );
 }
 
+const blankLeg = () => ({ side: 'SELL', type: 'CE', strike: '', premium: '', lots: '1' });
+
 function Payoff({ spot, setSpot }) {
-  const [lot, setLot] = useState('25');
-  const [legs, setLegs] = useState(
-    '[{"strike": 23000, "type": "CE", "side": "SELL", "premium": 100, "lots": 1}]'
-  );
+  const [lot, setLot] = useState('75'); // NIFTY lot size, as in Trade → Proposals
+  const [legs, setLegs] = useState([{ side: 'SELL', type: 'CE', strike: '23000', premium: '100', lots: '1' }]);
   const [out, setOut] = useState(null);
 
+  const setLeg = (i, key, value) => setLegs((ls) => ls.map((l, j) => (j === i ? { ...l, [key]: value } : l)));
+  const removeLeg = (i) => setLegs((ls) => ls.filter((_, j) => j !== i));
+  const addLeg = () => setLegs((ls) => [...ls, blankLeg()]);
+
   async function compute() {
-    let parsed;
-    try {
-      parsed = JSON.parse(legs);
-    } catch {
-      setOut({ text: 'Legs must be valid JSON.' });
+    const parsed = [];
+    for (const [i, l] of legs.entries()) {
+      const strike = Number(l.strike);
+      const premium = Number(l.premium);
+      const lots = Number(l.lots);
+      if (!(strike > 0) || !(premium >= 0) || !(lots >= 1)) {
+        setOut({ text: `Leg ${i + 1}: enter a strike, a premium of 0 or more, and at least 1 lot.` });
+        return;
+      }
+      parsed.push({ strike, type: l.type, side: l.side, premium, lots });
+    }
+    if (!parsed.length) {
+      setOut({ text: 'Add at least one leg.' });
       return;
     }
     const s = Number(spot);
@@ -122,7 +132,7 @@ function Payoff({ spot, setSpot }) {
     try {
       const d = await api('/api/pro/payoff', {
         method: 'POST',
-        body: { legs: parsed, lot_size: Number(lot) || 25, spot_mid: s },
+        body: { legs: parsed, lot_size: Number(lot) || 75, spot_mid: s },
       });
       if (d.error) setOut({ text: d.error });
       else setOut({ d });
@@ -141,8 +151,50 @@ function Payoff({ spot, setSpot }) {
           Lot size <input type="number" className="input small-input" value={lot} onChange={(e) => setLot(e.target.value)} />
         </label>
       </div>
-      <textarea className="textarea" rows={4} value={legs} onChange={(e) => setLegs(e.target.value)} />
+      <table className="data-table">
+        <thead>
+          <tr>
+            <th>Side</th>
+            <th>Type</th>
+            <th className="num">Strike</th>
+            <th className="num">Premium</th>
+            <th className="num">Lots</th>
+            <th />
+          </tr>
+        </thead>
+        <tbody>
+          {legs.map((l, i) => (
+            <tr key={i}>
+              <td>
+                <select className="input small-input" value={l.side} onChange={(e) => setLeg(i, 'side', e.target.value)}>
+                  <option value="BUY">Buy</option>
+                  <option value="SELL">Sell</option>
+                </select>
+              </td>
+              <td>
+                <select className="input small-input" value={l.type} onChange={(e) => setLeg(i, 'type', e.target.value)}>
+                  <option value="CE">CE</option>
+                  <option value="PE">PE</option>
+                </select>
+              </td>
+              <td className="num">
+                <input type="number" className="input small-input" value={l.strike} onChange={(e) => setLeg(i, 'strike', e.target.value)} />
+              </td>
+              <td className="num">
+                <input type="number" step="0.05" className="input small-input" value={l.premium} onChange={(e) => setLeg(i, 'premium', e.target.value)} />
+              </td>
+              <td className="num">
+                <input type="number" min="1" className="input small-input" value={l.lots} onChange={(e) => setLeg(i, 'lots', e.target.value)} />
+              </td>
+              <td>
+                <Btn small onClick={() => removeLeg(i)} disabled={legs.length === 1}>Remove</Btn>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
       <div className="inline-row">
+        <Btn small onClick={addLeg}>Add leg</Btn>
         <Btn onClick={compute}>Compute</Btn>
       </div>
       <div className="mono-body">
@@ -231,114 +283,5 @@ function GreeksView({ d }) {
       </div>
       <div className="dim" style={{ marginTop: 6 }}>{d.delta_note}</div>
     </>
-  );
-}
-
-function TelegramLog() {
-  const [status, setStatus] = useState('');
-  const [entries, setEntries] = useState(null);
-  const [error, setError] = useState('');
-
-  async function load() {
-    try {
-      const d = await api('/api/telegram/log?limit=150');
-      setStatus(
-        !d.configured
-          ? '· not configured (add TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID to .env)'
-          : d.running
-            ? '· connected'
-            : '· configured but not running (restart the server)'
-      );
-      setEntries(d.entries || []);
-      setError('');
-    } catch (e) {
-      setError('Failed: ' + e.message);
-    }
-  }
-
-  useEffect(() => {
-    load();
-    const id = setInterval(load, 15000);
-    return () => clearInterval(id);
-  }, []);
-
-  return (
-    <Panel
-      title={<>Telegram log <span className="dim">{status}</span></>}
-      actions={<Btn small onClick={load}>Refresh</Btn>}
-      className="span-full"
-    >
-      <div className="scroll-box tall">
-        {error && <div className="red-text">{error}</div>}
-        {!entries ? null : entries.length === 0 ? (
-          <div className="muted">No Telegram traffic yet. Send /test to the bot.</div>
-        ) : (
-          entries.map((e, i) => {
-            const mine = e.dir === 'out';
-            const failed = e.result && e.result.startsWith('failed');
-            const tone = failed ? 'red-text' : mine ? 'cyan' : 'green-text';
-            return (
-              <div key={i} className="tg-entry">
-                <span className="dim">{(e.at || '').replace('T', ' ')}</span>
-                <span className={`${tone} tg-arrow`}>{mine ? '→ bot' : '← you'}</span>
-                <span className="muted">[{e.kind}]</span>
-                <div className="tg-text">{e.text}</div>
-                {e.result && <div className={`${tone} tiny tg-text`}>{e.result}</div>}
-              </div>
-            );
-          })
-        )}
-      </div>
-    </Panel>
-  );
-}
-
-function JournalStats() {
-  const [d, setD] = useState(null);
-  const [error, setError] = useState('');
-
-  async function load() {
-    try {
-      setD(await api('/api/pro/journal'));
-      setError('');
-    } catch (e) {
-      setError('Failed: ' + e.message);
-    }
-  }
-
-  useEffect(() => {
-    load();
-  }, []);
-
-  const block = (title, obj) => (
-    <>
-      <div className="muted" style={{ marginTop: 6 }}>{title}</div>
-      {Object.entries(obj || {}).map(([k, v]) => (
-        <div key={k}>
-          {k}: {v.trades} trades · net ₹{xnum(v.net)} · avg ₹{xnum(v.avg)}
-        </div>
-      ))}
-    </>
-  );
-
-  return (
-    <Panel title="Journal statistics" actions={<Btn small onClick={load}>Refresh</Btn>}>
-      <div className="mono-body">
-        {error && <div className="red-text">{error}</div>}
-        {d && !d.trades && <div className="muted">{d.note}</div>}
-        {d && d.trades ? (
-          <>
-            <Row k="Closed trades">{d.trades}</Row>
-            <Row k="Net P&L">{'₹ ' + xnum(d.net)}</Row>
-            <Row k="Win rate">{d.win_rate + '%'}</Row>
-            <Row k="Avg win / avg loss">{`₹ ${xnum(d.avg_win)} / ₹ ${xnum(d.avg_loss)}`}</Row>
-            <Row k="Expectancy per trade">{'₹ ' + xnum(d.expectancy)}</Row>
-            {d.followed_plan_pct !== null && <Row k="Followed plan">{d.followed_plan_pct + '%'}</Row>}
-            {block('By strategy', d.by_strategy)}
-            {block('By weekday', d.by_weekday)}
-          </>
-        ) : null}
-      </div>
-    </Panel>
   );
 }

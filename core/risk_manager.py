@@ -28,6 +28,12 @@ PAUSE_FILE = Path(__file__).parent.parent / "data" / "drawdown_pause.json"
 STAND_ASIDE_EVENTS = ("budget", "election")   # days that swung 2-6x normal (research/day_type.py)
 
 
+
+def _inr_signed(v: float) -> str:
+    from core.kite_funds import inr_signed
+    return inr_signed(v)
+
+
 class RiskManager:
     """
     Enforces all risk rules from the trading plan.
@@ -289,8 +295,8 @@ class RiskManager:
         checks.append({
             "rule": "Daily loss limit",
             "passed": not (loss_hit or locked),
-            "value": f"₹{daily:+,.0f}",
-            "limit": f"-₹{max_daily:,.0f}",
+            "value": _inr_signed(daily),
+            "limit": _inr_signed(-abs(max_daily)),
         })
 
         # 2. Daily trade count

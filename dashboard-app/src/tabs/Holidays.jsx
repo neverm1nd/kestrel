@@ -4,6 +4,7 @@ import { Panel } from '../components/ui.jsx';
 import { fmtDate } from '../dates.js';
 
 export default function Holidays() {
+  const [hidePast, setHidePast] = useState(true);
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
 
@@ -13,13 +14,16 @@ export default function Holidays() {
       .catch((e) => setError(e.message));
   }, []);
 
-  const today = new Date().toISOString().slice(0, 10);
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }); // IST, so the day flips at IST midnight
 
   return (
     <div className="stack">
       <div className="toolbar">
         <span className="amber caps">Exchange Holidays</span>
         <span className="dim">NSE · BSE · MCX</span>
+        <label className="muted tiny" style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 6 }}>
+          <input type="checkbox" checked={hidePast} onChange={(e) => setHidePast(e.target.checked)} /> Hide past holidays
+        </label>
       </div>
 
       <Panel>
@@ -41,7 +45,7 @@ export default function Holidays() {
                 </tr>
               </thead>
               <tbody>
-                {data.holidays.map((h) => (
+                {data.holidays.filter((h) => !(hidePast && h.date < today)).map((h) => (
                   <tr key={h.date + h.name} className={h.date < today ? 'past' : ''}>
                     <td className="nowrap">{fmtDate(h.date)}</td>
                     <td>{new Date(h.date + 'T00:00:00').toLocaleDateString('en-US', { weekday: 'short' })}</td>

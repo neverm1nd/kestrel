@@ -309,7 +309,9 @@ def fetch_news() -> list[dict]:
             continue
         item["impact"] = classify_impact(text)
         item.update(tag_headline(text))
-        item["ts"] = _parse_pubdate(item["pubDate"])
+        ts = _parse_pubdate(item["pubDate"])  # seconds since epoch, 0.0 when the date can't be read
+        item["ts"] = ts
+        item["published_at"] = datetime.fromtimestamp(ts, IST_TZ).isoformat(timespec="minutes") if ts else None
         items.append(item)
     items.sort(key=lambda x: x["ts"], reverse=True)
     items = items[:40]

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { useStore } from '../store.jsx';
+import { nseOpen, runningLabel } from '../marketHours.js';
+import { grouped, signed } from '../numfmt.js';
 import { Panel, Btn, Badge, Empty, Select, toneOf } from '../components/ui.jsx';
 
 const SIGNALS = [
@@ -133,8 +135,8 @@ export default function OIScanner() {
         </div>
         <div className="metric">
           <div className="metric-label">Scanner</div>
-          <div className={`metric-value small ${scanner.running ? 'up' : 'muted'}`}>{scanner.running ? 'RUNNING' : 'STOPPED'}</div>
-          <div className={`metric-sub ${scanner.running ? 'up' : 'neutral'}`}>{scanner.running ? SCHEDULE : 'Stopped'}</div>
+          <div className={`metric-value small ${scanner.running && nseOpen() ? 'up' : 'muted'}`}>{runningLabel(scanner.running, nseOpen())}</div>
+          <div className={`metric-sub ${scanner.running && nseOpen() ? 'up' : 'neutral'}`}>{scanner.running ? (nseOpen() ? SCHEDULE : 'Idle until 09:15 IST') : 'Stopped'}</div>
         </div>
       </div>
 
@@ -185,12 +187,12 @@ function SignalPanel({ title, badge, rows, short }) {
             {rows.map((r) => (
               <tr key={r.symbol}>
                 <td className="cyan strong">{r.symbol}</td>
-                <td className="num">{r.ltp ? Number(r.ltp).toLocaleString('en-IN') : '--'}</td>
+                <td className="num">{r.ltp ? grouped(Number(r.ltp), 2) : '--'}</td>
                 <td className={`num ${toneOf(r.price_change_pct)}`}>
-                  {(r.price_change_pct >= 0 ? '+' : '') + (r.price_change_pct || 0).toFixed(2)}%
+                  {signed(r.price_change_pct || 0, 2, '%')}
                 </td>
                 <td className={`num ${toneOf(r.oi_change_pct)}`}>
-                  {(r.oi_change_pct >= 0 ? '+' : '') + (r.oi_change_pct || 0).toFixed(2)}%
+                  {signed(r.oi_change_pct || 0, 2, '%')}
                 </td>
                 <td className="num">{(r.volume || 0).toLocaleString('en-IN')}</td>
                 <td className="num amber strong">{(r.signal_strength || 0).toFixed(1)}</td>

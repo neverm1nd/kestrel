@@ -141,7 +141,7 @@ function FlowsBody({ board, period, setPeriod }) {
             <span className="muted">5-day combined:</span>{' '}
             <b className={tone(a.combined_5d)}>{fmtCr(a.combined_5d)}</b>
             <div className="dim tiny">
-              {a.absorption_pct !== null ? a.absorption_pct + '% of the opposite flow absorbed' : 'no offset between FII and DII'}
+              {a.absorption_text ? a.absorption_text : 'no offset between FII and DII, or outflow too small to measure'}
             </div>
           </div>
         </div>
@@ -175,13 +175,13 @@ function FlowsBody({ board, period, setPeriod }) {
         {recs.map((r) => (
           <div key={r.date}>
             <div className="flow-row">
-              <span className="muted">{fmtDate(r.date)}</span>
-              <Track v={r.fii_net} pct={barPct(r.fii_net)} color="var(--cyan)" />
+              <span className="muted date">{fmtDate(r.date)}</span>
+              <Track v={r.fii_net} pct={barPct(r.fii_net)} color="#22d3ee" />
               <span className={`right ${tone(r.fii_net)}`}>FII {fmtCr(r.fii_net)}</span>
             </div>
             <div className="flow-row bottom">
               <span />
-              <Track v={r.dii_net} pct={barPct(r.dii_net)} color="var(--amber)" />
+              <Track v={r.dii_net} pct={barPct(r.dii_net)} color="#e0a43a" />
               <span className={`right ${tone(r.dii_net)}`}>DII {fmtCr(r.dii_net)}</span>
             </div>
           </div>

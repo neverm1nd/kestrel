@@ -665,7 +665,7 @@ html, body, #root {
 /* Futures track (not used for data, styled for FII bars) */
 .flow-row {
   display: grid;
-  grid-template-columns: 64px 1fr 130px;
+  grid-template-columns: 104px 1fr 130px;
   gap: 8px;
   align-items: center;
   margin-bottom: 2px;
@@ -673,6 +673,7 @@ html, body, #root {
   font-variant-numeric: tabular-nums;
 }
 .flow-row.bottom { margin-bottom: 8px; }
+.flow-row .date { white-space: nowrap; }
 .flow-row .right { text-align: right; }
 .track { position: relative; height: 12px; background: var(--bg); border-radius: 3px; }
 .track-mid { position: absolute; left: 50%; top: 0; bottom: 0; width: 1px; background: var(--border); }
@@ -890,3 +891,9 @@ html, body, #root {
 .subtab:hover { color: var(--text); }
 .subtab.active { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
 .main-col .content { flex: 1; }
+
+/* UI polish: dropdowns and search boxes size to their longest option instead of truncating */
+select.input { width: auto; min-width: 12rem; max-width: 100%; }
+select.input.run-select { min-width: 18rem; }
+input.input[placeholder^="Search"] { min-width: 14rem; }
+.rules-drawer summary { cursor: pointer; }

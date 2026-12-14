@@ -3,7 +3,10 @@ import { api } from '../api.js';
 import { formatINR } from '../format.js';
 import { useStore } from '../store.jsx';
 import { Btn, Metric } from '../components/ui.jsx';
-import { regimeTag } from './DayTrend.jsx';
+import { regimeTag, biasOf } from './DayTrend.jsx';
+import { useRegimeView } from '../dayTrendView.js';
+import { isNum, pctText, spotVsMaxPain, ivRv } from '../levels.js';
+import { fixed, grouped, signed } from '../numfmt.js';
 
 const UNDERLYINGS = ['NIFTY', 'BANKNIFTY', 'FINNIFTY', 'SENSEX'];
 const AUTO = 'AUTO';
@@ -15,7 +18,9 @@ const BIAS_CONFLICT = 0.25; // a proposal against a bias this strong gets a warn
 // Pre-trade regime banner: the latest Day Trend read, its strategy tag, and a warning when the
 // proposed direction runs against the composite bias.
 function RegimeBanner({ check }) {
-  const [snap, setSnap] = useState(undefined); // undefined = loading, null = none recorded
+  // The saved Day Trend view, refreshed on mount, every 30 s and on Sync all. Same numbers as Day Trend.
+  const rv = useRegimeView();
+  const [opt, setOpt] = useState(null); // stored chain reading: spot vs max pain
   const [alert, setAlert] = useState(null); // gamma / expiry alert
   const [event, setEvent] = useState(null); // Tier-1 macro event risk
   useEffect(() => {
@@ -24,8 +29,8 @@ function RegimeBanner({ check }) {
       api('/api/catalysts/flag')
         .then((d) => alive && setEvent(d || null))
         .catch(() => {});
-      api('/api/daytrend/latest')
-        .then((d) => alive && setSnap(d?.latest || null))
+      api('/api/market/option-context')
+        .then((d) => alive && setOpt(d || null))
         .catch(() => {});
       api('/api/expiry/status')
         .then((d) => alive && setAlert(d?.alert || null))
@@ -39,18 +44,21 @@ function RegimeBanner({ check }) {
     };
   }, []);
 
-  if (snap === undefined) return null;
-  if (!snap) {
+  if (!rv.loaded) return null;
+  if (!rv.view) {
     return (
       <section className="panel">
         <div className="muted">No Day Trend read recorded today. Open Day Trend to record one.</div>
       </section>
     );
   }
-  const score = typeof snap.score === 'number' ? snap.score : null;
-  const spread = typeof snap.iv_rv_spread === 'number' ? snap.iv_rv_spread : null;
-  const tag = regimeTag(score, spread);
-  const ageMin = Math.round((Date.now() - new Date(snap.at).getTime()) / 60000);
+  const score = rv.score;
+  const tag = rv.tag;
+  const ageMin = rv.ageMin ?? 0;
+  const regimeLabel = rv.view.regime?.label || '--';
+  const vixNow = rv.view.context?.vix;
+  const liveChain = opt?.live || null;
+  const mpPct = spotVsMaxPain(liveChain?.spot, liveChain?.max_pain);
   const dir = check?.result?.direction;
   const conflict =
     score !== null &&
@@ -67,8 +75,8 @@ function RegimeBanner({ check }) {
       <div className="metric-grid four">
         <Metric
           label="Composite score"
-          value={score === null ? '--' : (score > 0 ? '+' : '') + score.toFixed(2)}
-          sub={snap.label}
+          value={signed(score, 2)}
+          sub={rv.bias?.label}
         />
         <Metric
           label="Strategy tag"
@@ -77,16 +85,21 @@ function RegimeBanner({ check }) {
           small
           sub={tag ? tag.note : 'needs bias and IV - RV'}
         />
-        <Metric label="Regime" value={snap.regime_label || '--'} small sub={snap.vix ? `India VIX ${snap.vix.toFixed(2)}` : ''} />
+        <Metric label="Regime" value={regimeLabel} small sub={isNum(vixNow) ? `India VIX ${fixed(vixNow, 2)}` : ''} />
         <Metric
           label="Proposed direction"
           value={dir ? dir.toUpperCase() + (check?.underlying ? ' · ' + check.underlying : '') : '--'}
           sub={check?.auto ? (check.autoNote || 'auto-picked index') : (dir ? '' : 'run the check to see it')}
         />
       </div>
+      {mpPct !== null && (
+        <div className="muted tiny">
+          Spot vs max pain {pctText(mpPct)} · max pain {grouped(liveChain.max_pain, 0)} · chain {liveChain.ts?.slice(11, 16)}
+        </div>
+      )}
       {conflict && (
         <div className="red-text">
-          Warning: the proposed {dir} trade runs against the day's {score > 0 ? '+' : ''}{score.toFixed(2)} bias.
+          Warning: the proposed {dir} trade runs against the day's {signed(score, 2)} bias.
           Check before approving.
         </div>
       )}
@@ -129,12 +142,14 @@ function VolSizer() {
   async function calc() {
     setErr('');
     try {
-      const [vol, latest] = await Promise.all([api('/api/volatility/edge'), api('/api/daytrend/latest')]);
+      const [vol, dt] = await Promise.all([api('/api/volatility/edge'), api('/api/day-trend').catch(() => null)]);
       const q = new URLSearchParams({ capital, risk_pct: risk, lot_size: lot });
       const em = vol?.straddle?.expected_move;
       q.set('expected_move', em ?? 0);
       if (typeof vol?.iv === 'number') q.set('vix', vol.iv);
-      const tag = latest?.latest?.strategy_tag;
+      const dtBias = dt?.view ? biasOf(dt.view.factors || []).score : null;
+      const tagObj = regimeTag(dtBias, ivRv(vol?.iv, vol?.rv30).spread);
+      const tag = tagObj ? tagObj.label : null;
       if (tag) q.set('regime_tag', tag);
       const r = await api(`/api/risk/vol-size?${q}`);
       setRes({ ...r, tag, vix: vol?.iv });
@@ -152,7 +167,13 @@ function VolSizer() {
       <div className="panel-body">
         <label className="field">
           <span className="field-label">Capital (₹)</span>
-          <input type="number" className="input wide" value={capital} onChange={(e) => setCapital(e.target.value)} />
+          <input
+            type="text"
+            inputMode="numeric"
+            className="input wide"
+            value={capital ? grouped(Number(capital), 0) : ''}
+            onChange={(e) => setCapital(e.target.value.replace(/[^0-9.]/g, ''))}
+          />
         </label>
         <label className="field">
           <span className="field-label">Risk per trade (%)</span>
@@ -188,7 +209,7 @@ function VolSizer() {
               </div>
             </div>
             <div className="muted tiny">
-              1-SD move ±{res.expected_move} pts · VIX {typeof res.vix === 'number' ? res.vix.toFixed(2) : '--'} ·
+              1-SD move ±{grouped(res.expected_move, 0)} pts · VIX {fixed(res.vix, 2)} ·
               regime {res.tag || 'not recorded'}
             </div>
             {res.lots === 0 && (
@@ -231,8 +252,9 @@ export default function Proposals() {
   async function runCheck() {
     setCheck({ loading: true });
     try {
-      const snapRes = await api('/api/daytrend/latest').catch(() => null);
-      const bias = typeof snapRes?.latest?.score === 'number' ? snapRes.latest.score : null;
+      // Same saved Day Trend view the banner reads, so the check and the banner agree.
+      const dt = await api('/api/day-trend').catch(() => null);
+      const bias = dt?.view ? biasOf(dt.view.factors || []).score : null;
       const biasQ = bias === null ? '' : `&bias=${bias}`;
       // Auto: the index the selection rule picks for this bias (bullish strongest, bearish weakest, neutral highest IV - RV).
       let picked = underlying;

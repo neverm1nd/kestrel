@@ -3,6 +3,7 @@ import { api } from '../api.js';
 import { useStore } from '../store.jsx';
 import { Empty } from '../components/ui.jsx';
 import { fmtDate } from '../dates.js';
+import { grouped } from '../numfmt.js';
 
 const INDEX_PICKS = ['NIFTY', 'SENSEX', 'BANKNIFTY'];
 const REFRESH_MS = 20000;
@@ -68,7 +69,7 @@ function ExpiryCard({ g }) {
         <span className="muted">{g.weekday}</span>
         <span className={soon ? 'red-text' : 'cyan'}>{left}</span>
         <span className="grow" />
-        <span className="dim">{g.contracts} contracts</span>
+        <span className="dim">{grouped(g.contracts, 0)} contracts</span>
       </div>
       <div className="chips">
         {g.index_contracts.length === 0 ? (
@@ -83,7 +84,7 @@ function ExpiryCard({ g }) {
       </div>
       {g.stocks.length > 0 && (
         <details className="stocks">
-          <summary>{g.stock_count} stock F&amp;O contracts expire this day</summary>
+          <summary>{grouped(g.stock_count, 0)} stock F&amp;O contracts expire this day</summary>
           <div className="stock-list">{g.stocks.join(' · ')}</div>
         </details>
       )}

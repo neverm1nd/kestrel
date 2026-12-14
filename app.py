@@ -691,6 +691,16 @@ async def live_orders():
     return market_data.get_orders()
 
 
+@app.get("/api/live/funds")
+async def live_funds():
+    """Funds, margin, intraday MTM, realised and unrealised P&L, and today's orders from one read of Kite.
+    Trade, Today and Journal all use this, so they show the same numbers."""
+    from core import kite_funds
+    if not kite_auth or not kite_auth.is_authenticated:
+        return {"authenticated": False}
+    return await asyncio.to_thread(kite_funds.fetch, kite_auth.get_kite())
+
+
 @app.get("/api/live/margins")
 async def live_margins():
     """Get account margins."""
@@ -997,12 +1007,11 @@ async def classify_regime(data: MarketData):
 # ── Risk Management ─────────────────────────────────────────────
 
 def _kite_day_pnl():
-    """Kite's day P&L (realised + unrealised) across all positions, including manual trades."""
+    """Kite's intraday MTM across all positions, including manual trades (same figure as /api/live/funds)."""
     if not kite_auth or not kite_auth.is_authenticated:
         return None
-    from scanner.position_risk import day_pnl
-    pos = (kite_auth.get_kite().positions() or {}).get("net", []) or []
-    return sum(day_pnl(p) for p in pos)
+    from core import kite_funds
+    return kite_funds.intraday_mtm(kite_auth.get_kite())
 
 
 risk_mgr.live_pnl_provider = _kite_day_pnl
@@ -1809,10 +1818,11 @@ async def account_summary():
         avail = margins.get("available") or {}
         holdings = kite.holdings() or []
         hold_value = sum((h.get("last_price") or 0) * (h.get("quantity") or 0) for h in holdings)
-        pos = (kite.positions() or {}).get("net", []) or []
-        today_pnl = sum(p.get("pnl") or 0 for p in pos)
-        unrealised = sum(p.get("unrealised") or 0 for p in pos)
-        realised_today = sum(p.get("realised") or 0 for p in pos)
+        from core import kite_funds
+        shared = kite_funds.fetch(kite)
+        today_pnl = shared["intraday_mtm"]
+        unrealised = shared["unrealised"]
+        realised_today = shared["realised"]
 
         today = _date.today()
         periods = {

@@ -28,6 +28,16 @@ logger = logging.getLogger(__name__)
 
 DB_PATH = Path(__file__).parent.parent / "data" / "journal.db"
 
+NEW_COLUMNS = {
+    "charges_inr": "REAL DEFAULT 0",            # estimated brokerage, STT, exchange, SEBI, stamp, GST
+    "entry_slippage_inr": "REAL DEFAULT 0",     # fill vs the proposal price, Rs (positive = cost)
+    "exit_slippage_inr": "REAL DEFAULT 0",      # exit fill vs the exit reference mid, Rs (positive = cost)
+    "dte_at_entry": "INTEGER DEFAULT -1",       # days to expiry when the trade was placed
+    "proposal_entry_price": "REAL DEFAULT 0",   # net premium per unit at the proposal (credit +, debit -)
+    "iv_rv_at_entry": "REAL",                   # IV minus 30-day realised vol at entry (null if unknown)
+    "source": "TEXT DEFAULT 'kestrel'",         # 'kestrel' (placed from a proposal) or 'manual' (placed in Kite)
+}
+
 
 class TradeJournal:
     """
@@ -140,6 +150,10 @@ class TradeJournal:
         cols = [r[1] for r in conn.execute("PRAGMA table_info(trades)")]
         if "daytrend_snapshot" not in cols:
             conn.execute("ALTER TABLE trades ADD COLUMN daytrend_snapshot TEXT DEFAULT ''")
+        # Costs, slippage and the entry snapshot used by Analytics (added to existing journals).
+        for name, decl in NEW_COLUMNS.items():
+            if name not in cols:
+                conn.execute(f"ALTER TABLE trades ADD COLUMN {name} {decl}")
         conn.commit()
         conn.close()
 
@@ -267,6 +281,8 @@ class TradeJournal:
             "exit_ts", "emotion_at_exit", "followed_plan", "plan_violation",
             "lesson_learned", "execution_score", "notes", "holding_period_days",
             "brokerage", "margin_used",
+            "charges_inr", "entry_slippage_inr", "exit_slippage_inr", "dte_at_entry",
+            "proposal_entry_price", "iv_rv_at_entry", "source",
         }
         updates = {k: v for k, v in fields.items() if k in allowed}
         if not updates:
@@ -394,7 +410,8 @@ class TradeJournal:
         # Profit factor
         gross_profit = sum(t["pnl_net"] for t in wins)
         gross_loss = abs(sum(t["pnl_net"] for t in losses))
-        metrics.profit_factor = gross_profit / gross_loss if gross_loss > 0 else float("inf")
+        # None (not infinity) when there are no losses: JSON cannot carry infinity.
+        metrics.profit_factor = round(gross_profit / gross_loss, 3) if gross_loss > 0 else None
 
         # Expectancy
         win_rate = metrics.win_rate_pct / 100
@@ -403,6 +420,14 @@ class TradeJournal:
 
         avg_risk = sum(t["max_risk_inr"] for t in trades) / len(trades) if trades else 1
         metrics.expectancy_per_rupee = metrics.expectancy / avg_risk if avg_risk > 0 else 0
+
+        # Costs and execution
+        metrics.total_charges = round(sum(float(t.get("charges_inr") or 0) for t in trades), 2)
+        entries = [float(t.get("entry_slippage_inr") or 0) for t in trades if t.get("entry_slippage_inr")]
+        metrics.avg_entry_slippage_inr = round(sum(entries) / len(entries), 2) if entries else 0.0
+        exits = [float(t["exit_slippage_inr"]) for t in trades if t.get("exit_slippage_inr")]
+        metrics.avg_exit_slippage_inr = round(sum(exits) / len(exits), 2) if exits else 0.0
+        metrics.measured_exit_trades = len(exits)
 
         # Drawdown
         self._calculate_drawdown(trades, metrics)

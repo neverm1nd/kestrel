@@ -212,7 +212,7 @@ export default function DayTrend() {
 
     // One chain reading for max pain, its spot and the walls, so this matches Dashboard and Proposals.
     const liveChain = ctx?.live || null;
-    const mpPct = spotVsMaxPain(liveChain?.spot, liveChain?.max_pain);
+    const mpPct = spotVsMaxPain(val(snap)?.nifty_spot, liveChain?.max_pain);
 
     // Only outliers count: a clear move in price and in OI, not a near-zero flip.
     const oiRows = rowsOf(val(oi));

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { StoreProvider, useStore } from './store.jsx';
+import ErrorBoundary from './components/ErrorBoundary.jsx';
 import Sidebar from './components/Sidebar.jsx';
 import Topbar from './components/Topbar.jsx';
 import Placeholder from './tabs/Placeholder.jsx';
@@ -127,7 +128,9 @@ function Shell() {
                 exit={{ opacity: 0, y: -6 }}
                 transition={{ duration: 0.15 }}
               >
-                {Port ? <Port onNavigate={setTab} /> : <Placeholder title={current.label} />}
+                <ErrorBoundary resetKey={current.id}>
+                  {Port ? <Port onNavigate={setTab} /> : <Placeholder title={current.label} />}
+                </ErrorBoundary>
               </motion.div>
             </AnimatePresence>
           </main>

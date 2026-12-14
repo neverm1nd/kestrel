@@ -1,7 +1,7 @@
 """
 Option-level backtest on NSE daily index option prices (data/nse_fo/opt_*.csv.gz) and index closes
 (data/ohlc/IDX_*.csv), November 2016 onward. It trades the actual option contracts, marks them every
-day, applies the exit rules in core/exit_rules.py and charges the costs in core/costs.py.
+day, applies the exit rules in core/exit_rules.py and charges the costs in core/charges.py.
 
 Families tested
   levels      Kestrel's level picks, built exactly as the 9:30 picks build them (morning_picks._vertical,
@@ -20,7 +20,7 @@ Sample split: the level backtest left out the last 730 days. Trades entered up t
 "in-sample", from 2024-11-27 "holdout" (untouched by any tuning), the gap between is an embargo.
 
 Limits: daily closes only (no intraday stops, entries at the close); no bid/ask, so the spread paid is
-the estimate in core/costs.py; index options only (the data has no stock options); strikes within 8% of
+the estimate in core/charges.py; index options only (the data has no stock options); strikes within 8% of
 the index and expiries within 45 days are all that the data keeps.
 """
 from __future__ import annotations

@@ -42,7 +42,11 @@ MARKET_OPEN_MIN, MARKET_CLOSE_MIN = 9 * 60 + 15, 15 * 60 + 30
 TICK = 0.05
 
 _lock = threading.Lock()
-_hits: dict[str, int] = {}
+_hits: dict[str, int] = {}          # REST path: consecutive breach checks
+_hit_since: dict[str, float] = {}   # stream path: when the current breach began (epoch seconds)
+_held_at: dict[str, float] = {}     # stream path: last Kite net-position check per position
+CONFIRM_GAP_SEC = 60                # stream path: a breach must hold this long before the stop closes
+HELD_CHECK_SEC = 30
 
 
 # ── Pure rules (tested) ──────────────────────────────────────────
@@ -209,7 +213,11 @@ def _spot(kite, key: str | None) -> float | None:
         return None
 
 
-def tick(kite, order_mgr, notify, now: datetime | None = None, today: date | None = None) -> list[dict]:
+def tick(kite, order_mgr, notify, now: datetime | None = None, today: date | None = None,
+         feed=None) -> list[dict]:
+    """One pass over the open positions. feed (live stream): legs -> {symbol: {"mark": price}}, or None when a leg
+    has no fresh tick. With a feed, the stop confirms after a breach lasting CONFIRM_GAP_SEC; without one (REST),
+    after CONFIRMATIONS consecutive checks, as before."""
     from scanner.options_chain import now_ist, today_ist
     from core.freshness import stale_keys
     now = now or now_ist()
@@ -222,7 +230,10 @@ def tick(kite, order_mgr, notify, now: datetime | None = None, today: date | Non
     for pid, rec in open_positions().items():
         try:
             q = rec["lot"] * rec["lots"]
-            if not _still_held(kite, rec["legs"]):
+            due = feed is None or now.timestamp() - _held_at.get(pid, 0) >= HELD_CHECK_SEC
+            if due:
+                _held_at[pid] = now.timestamp()
+            if due and not _still_held(kite, rec["legs"]):
                 with _lock:
                     st = load()
                     st[pid].update(status="closed_outside", closed=now.isoformat(timespec="seconds"))
@@ -251,9 +262,14 @@ def tick(kite, order_mgr, notify, now: datetime | None = None, today: date | Non
                            f"which is what the idea said would prove it wrong. {res}")
                     events.append({"pid": pid, "event": "invalidated"})
                     continue
-            quotes, keys, book = _book(kite, rec["legs"])
-            if stale_keys(quotes, keys):
-                continue                 # never act on stale prices
+            if feed is not None:
+                book = feed(rec["legs"])
+                if book is None:
+                    continue             # a leg has no fresh tick: no action on this pass
+            else:
+                quotes, keys, book = _book(kite, rec["legs"])
+                if stale_keys(quotes, keys):
+                    continue             # never act on stale prices
             if any(b["mark"] is None for b in book.values()):
                 continue
             pnl = spread_value(rec["legs"], {s: b["mark"] for s, b in book.items()}) - rec["entry_value"]
@@ -271,9 +287,15 @@ def tick(kite, order_mgr, notify, now: datetime | None = None, today: date | Non
                     st[pid].update(peak=round(peak, 2), stop=round(stop, 2))
                     save(st)
             if pnl <= stop:
-                _hits[pid] = _hits.get(pid, 0) + 1
-                if _hits[pid] >= CONFIRMATIONS:
+                if feed is None:
+                    _hits[pid] = _hits.get(pid, 0) + 1
+                    confirmed = _hits[pid] >= CONFIRMATIONS
+                else:
+                    since = _hit_since.setdefault(pid, now.timestamp())
+                    confirmed = now.timestamp() - since >= CONFIRM_GAP_SEC
+                if confirmed:
                     _hits.pop(pid, None)
+                    _hit_since.pop(pid, None)
                     res = close_position(kite, order_mgr, {**rec, "stop": stop}, "trailing stop")
                     notify(f"STOP HIT · {rec['symbol']} {rec['strategy']} ({pid})\n"
                            f"P&L ₹{pnl * q:,.0f} reached the stop ₹{stop * q:,.0f} "
@@ -281,6 +303,7 @@ def tick(kite, order_mgr, notify, now: datetime | None = None, today: date | Non
                     events.append({"pid": pid, "event": "stop_hit"})
             else:
                 _hits.pop(pid, None)
+                _hit_since.pop(pid, None)
         except Exception as e:
             logger.warning(f"Trailing stop check failed for {pid}: {e}")
     return events

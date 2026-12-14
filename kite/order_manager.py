@@ -554,6 +554,29 @@ class OrderManager:
             leg.filled_quantity = qty
             leg.average_price = (sum(c.filled_quantity * c.average_price for c in mine) / qty) if qty else 0.0
 
+    def _journal_entry_snapshot(self, proposal) -> None:
+        """DTE, the proposal's net premium per unit, and IV minus realised vol at entry, for Analytics.
+        Never raises: the orders are live, and a missing snapshot must not hide that."""
+        try:
+            from datetime import date as _date
+            dte = None
+            if proposal.expiry:
+                dte = (_date.fromisoformat(str(proposal.expiry)[:10]) - _date.today()).days
+            per_unit = None
+            if proposal.lot_size and proposal.num_lots:
+                units = proposal.lot_size * proposal.num_lots
+                per_unit = round((proposal.premium_collected - proposal.premium_paid) / units, 2)
+            iv_rv = None
+            try:
+                from scanner import volatility_edge as ve
+                iv_rv = ve.vol_edge().get("iv_rv_spread")
+            except Exception as e:
+                logger.warning(f"IV-RV at entry not read for {proposal.proposal_id}: {e}")
+            self._journal.update_trade(proposal.journal_trade_id, dte_at_entry=dte if dte is not None else -1,
+                                       proposal_entry_price=per_unit or 0.0, iv_rv_at_entry=iv_rv)
+        except Exception as e:
+            logger.error(f"Journal entry snapshot failed for {proposal.proposal_id}: {e}")
+
     def _place_legs_safely(self, proposal, placed: list, failed: list) -> None:
         """
         Longs (the hedge) first, worked from the mid; shorts only after every long is filled, taken with
@@ -665,6 +688,7 @@ class OrderManager:
 
             try:
                 proposal.journal_trade_id = self._journal.log_trade(entry)
+                self._journal_entry_snapshot(proposal)
             except Exception as e:      # orders are live: never let the journal hide that
                 logger.error(f"Journal write failed for {proposal_id}: {e}")
                 proposal.error = (proposal.error + " | " if proposal.error else "") + f"journal not written: {e}"
@@ -810,7 +834,7 @@ class OrderManager:
         total_buy_premium = sum(l.price * l.quantity for l in buy_legs)
         net_credit = total_sell_premium - total_buy_premium
 
-        if strategy in ("iron_condor", "credit_spread"):
+        if strategy in ("iron_condor", "credit_spread", "directional_credit"):
             # Defined risk = spread width × lots − net credit
             if len(sell_legs) >= 1 and len(buy_legs) >= 1:
                 # Find spread width from strike difference

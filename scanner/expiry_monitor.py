@@ -16,7 +16,7 @@ from scanner.options_chain import _instruments, get_spot, now_ist, today_ist
 
 logger = logging.getLogger(__name__)
 
-EXPIRY_STRATEGIES = {"credit_spread", "iron_condor"}
+EXPIRY_STRATEGIES = {"credit_spread", "iron_condor", "directional_credit"}
 MARKET_OPEN_MIN = 9 * 60 + 15
 MARKET_CLOSE_MIN = 15 * 60 + 30
 SILENT_ACTIONS = {"HOLD", "HOLD_TO_EXPIRY"}

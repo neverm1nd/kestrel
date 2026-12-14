@@ -24,6 +24,7 @@ logger = logging.getLogger(__name__)
 
 MIN_CHECKS_PASSED = 5          # out of applicable checks
 MIN_DIRECTIONAL = 2            # of the 3 directional checks (max pain, PCR, FII futures) for the chosen side
+MIN_DIRECTIONAL_WITH_VWAP = 3  # of the 4 when the futures VWAP reading is available (adds Spot vs VWAP)
 SHORT_DTE = (1, 2)              # 1-2 DTE: allowed at half size with wider wall buffers
 WALL_BUFFER = 0.005             # spot must sit this far inside an OI wall
 WALL_BUFFER_SHORT_DTE = 0.01    # 1-2 DTE
@@ -52,6 +53,7 @@ def _side_checks(d: dict, side: str) -> list:
     tag, bias = d.get("tag"), d.get("bias")
     buf = d.get("wall_buffer", WALL_BUFFER)
     debit = tag == playbook.DEBIT
+    directional_credit = tag == playbook.DIRECTIONAL_CREDIT
     credit = tag in (playbook.SELL, playbook.CREDIT)
     call_w, put_w = d.get("call_wall"), d.get("put_wall")
     inside_walls = (None if not (spot and call_w and put_w)
@@ -63,7 +65,7 @@ def _side_checks(d: dict, side: str) -> list:
             _item("Call wall above spot", None if not (spot and wall) else wall > spot * (1 + buf),
                   f"wall {wall} vs spot {spot}", hard=True),
         ]
-        if debit:
+        if debit or directional_credit:
             mid = _item("Bias aligned: bearish (score at or below -0.25)",
                         None if bias is None else bias <= -playbook.LEAN, f"bias {bias}")
         elif credit:
@@ -86,7 +88,7 @@ def _side_checks(d: dict, side: str) -> list:
             _item("Put wall below spot", None if not (spot and wall) else wall < spot * (1 - buf),
                   f"wall {wall} vs spot {spot}", hard=True),
         ]
-        if debit:
+        if debit or directional_credit:
             mid = _item("Bias aligned: bullish (score at or above +0.25)",
                         None if bias is None else bias >= playbook.LEAN, f"bias {bias}")
         elif credit:
@@ -106,7 +108,17 @@ def _side_checks(d: dict, side: str) -> list:
     for c in directional[1:]:
         c["directional"] = True
 
-    if debit:
+    # Spot vs futures VWAP (scanner/vwap.py): the 4th directional check, when a reading exists.
+    vwap_side = d.get("vwap_side")
+    if vwap_side is not None:
+        want = "below VWAP" if side == "bear" else "above VWAP"
+        directional.append(_item(f"Futures {want.split()[0]} VWAP (confirms the bias)", vwap_side == want,
+                                 f"futures {vwap_side}, {d.get('vwap_pct')}% from VWAP"))
+        directional[-1]["directional"] = True
+
+    if directional_credit:
+        ivp_item = None   # the rich-IV requirement does not apply to a 0-1 DTE directional credit spread
+    elif debit:
         ivp_item = _item(f"IV percentile below {DEBIT_MAX_IVP} (options not overpriced)",
                          None if ivp is None else ivp < DEBIT_MAX_IVP, f"IV percentile {ivp}")
     elif credit:
@@ -147,12 +159,14 @@ def _score(checks: list) -> dict:
     passed = sum(1 for c in applicable if c["passed"])
     hard_fail = [c["name"] for c in checks if c["hard"] and c["passed"] is not True]
     dir_passed = sum(1 for c in checks if c.get("directional") and c["passed"])
+    dir_total = sum(1 for c in checks if c.get("directional"))
+    needed = MIN_DIRECTIONAL_WITH_VWAP if dir_total >= 4 else MIN_DIRECTIONAL
     if hard_fail:
         verdict, reason = "NO_TRADE", "Hard gate failed: " + "; ".join(hard_fail)
     elif passed < MIN_CHECKS_PASSED:
         verdict, reason = "NO_TRADE", f"Only {passed} of {len(applicable)} checks passed (need {MIN_CHECKS_PASSED})"
-    elif dir_passed < MIN_DIRECTIONAL:
-        verdict, reason = "NO_TRADE", f"Only {dir_passed} of 3 directional checks passed (need {MIN_DIRECTIONAL})"
+    elif dir_passed < needed:
+        verdict, reason = "NO_TRADE", f"Only {dir_passed} of {dir_total} directional checks passed (need {needed})"
     else:
         verdict, reason = "SUGGEST", f"{passed} of {len(applicable)} checks passed, all hard gates clear"
     return {"verdict": verdict, "reason": reason, "passed": passed, "directional_passed": dir_passed,
@@ -196,7 +210,7 @@ def _step(rows: list[dict]) -> float:
 
 
 def build_spread(kite, name: str, expiry: date, chain: dict, max_risk_inr: float, max_lots: int = 99,
-                 side: str = "bear") -> dict:
+                 side: str = "bear", short_strike: float | None = None) -> dict:
     """
     Credit spread at the open-interest wall. Bear: sell the call wall, buy SPREAD_STEPS strikes higher.
     Bull: sell the put wall, buy SPREAD_STEPS strikes lower.
@@ -207,7 +221,12 @@ def build_spread(kite, name: str, expiry: date, chain: dict, max_risk_inr: float
     beyond = [r for r in rows if r.get(leg_key) and (r["strike"] > spot if side == "bear" else r["strike"] < spot)]
     if not beyond:
         return {"error": f"No {leg_key} strikes {'above' if side == 'bear' else 'below'} spot in the chain window"}
-    wall_row = max(beyond, key=lambda r: r[leg_key]["oi"])
+    if short_strike is not None:
+        wall_row = next((r for r in rows if abs(r["strike"] - short_strike) < 0.01 and r.get(leg_key)), None)
+        if not wall_row:
+            return {"error": f"Short strike {short_strike} not in the chain window"}
+    else:
+        wall_row = max(beyond, key=lambda r: r[leg_key]["oi"])
     short_k = wall_row["strike"]
     step = _step(rows)
     long_k = short_k + sign * SPREAD_STEPS * step
@@ -550,10 +569,15 @@ def suggest(kite, order_mgr, risk, name: str, expiry: date, create: bool = False
     live_vix = _india_vix(kite)
     vix = live_vix if live_vix and live_vix > 0 else vol.get("iv")
     dte = chain.get("days_left")
-    tag = playbook.strategy_tag(bias, vol.get("iv_rv_spread"))
+    tag = playbook.strategy_tag(bias, vol.get("iv_rv_spread"), dte)
     buf = WALL_BUFFER_SHORT_DTE if dte in SHORT_DTE else WALL_BUFFER
 
+    # Futures VWAP from 1-minute bars: the 4th directional check (scanner/vwap.py). None when not readable.
+    from scanner import vwap as vw
+    vw_now = now_ist()
+    vwap_row = vw.for_underlying(kite, name, vw_now)
     data = {
+        "vwap_side": vwap_row.get("side"), "vwap_pct": vwap_row.get("pct"),
         "spot": spot, "call_wall": wall, "put_wall": put_wall, "max_pain": chain.get("max_pain"),
         "pcr": chain.get("pcr"), "fii_fut_5d": fo.get("fut_change_5d"),
         "iv_percentile": ivp, "iv_rv_spread": vol.get("iv_rv_spread"), "vix": vix,
@@ -580,8 +604,25 @@ def suggest(kite, order_mgr, risk, name: str, expiry: date, create: bool = False
         max_risk = EXPIRY_MAX_RISK_PER_LOT
     elif dte in SHORT_DTE:
         max_risk = max_risk * 0.5   # 1-2 DTE: half size
+    strategy = "credit_spread"
+    short_strike = None
+    if tag == playbook.DIRECTIONAL_CREDIT and not expiry_mode:
+        # Short strike outside the further of the 1-SD move and the 15% touch strike (scanner/directional_credit.py)
+        from scanner import directional_credit as dc
+        from scanner.options_chain import now_ist as _now
+        iv = chain.get("atm_iv") or vol.get("iv")
+        records, note = dc.touch_records(name, spot, dte or 0, today)
+        step = _step(chain["rows"])
+        pick = dc.plan(spot, dc.expected_move(spot, iv, expiry, _now()), dc.touch_strike(records, result["side"])
+                       if records else None, result["side"], step)
+        if "error" in pick:
+            result["verdict"], result["reason"] = "NO_TRADE", pick["error"]
+            return result
+        short_strike = pick["short_strike"]
+        strategy = "directional_credit"
+        result["strike_basis"] = {**pick, "touch_note": note}
     spread = build_spread(kite, name, expiry, chain, max_risk, max_lots=1 if expiry_mode else 99,
-                          side=result["side"])
+                          side=result["side"], short_strike=short_strike)
     if "error" in spread:
         result["verdict"] = "NO_TRADE"
         result["reason"] = spread["error"]
@@ -597,7 +638,7 @@ def suggest(kite, order_mgr, risk, name: str, expiry: date, create: bool = False
 
     if create:
         proposal = order_mgr.create_proposal(
-            underlying=name, strategy="credit_spread", legs=spread["legs"],
+            underlying=name, strategy=strategy, legs=spread["legs"],
             regime="engine", direction=result["direction"], expiry=expiry.isoformat(),
             spot=spot, vix=float(vix or 0.0), setup_reason=result["reason"],
             lot_size=spread["lot"], num_lots=spread["num_lots"],

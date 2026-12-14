@@ -37,7 +37,7 @@ class SlotTests(unittest.TestCase):
 
 class DuplicateTests(unittest.TestCase):
     def setUp(self):
-        self.today = datetime.now(IST).date().isoformat()
+        self.today = "2026-12-14"    # matches the pinned clock in this module
         self.journal = mock.Mock()
         self.journal.get_open_trades.return_value = []
         tg._ctx["journal"] = self.journal

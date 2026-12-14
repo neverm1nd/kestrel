@@ -20,7 +20,8 @@ const BIAS_CONFLICT = 0.25; // a proposal against a bias this strong gets a warn
 function RegimeBanner({ check }) {
   // The saved Day Trend view, refreshed on mount, every 30 s and on Sync all. Same numbers as Day Trend.
   const rv = useRegimeView();
-  const [opt, setOpt] = useState(null); // stored chain reading: spot vs max pain
+  const [opt, setOpt] = useState(null); // stored chain reading: max pain
+  const [spotNow, setSpotNow] = useState(null); // live NIFTY spot, same as Dashboard
   const [alert, setAlert] = useState(null); // gamma / expiry alert
   const [event, setEvent] = useState(null); // Tier-1 macro event risk
   useEffect(() => {
@@ -31,6 +32,9 @@ function RegimeBanner({ check }) {
         .catch(() => {});
       api('/api/market/option-context')
         .then((d) => alive && setOpt(d || null))
+        .catch(() => {});
+      api('/api/live/snapshot')
+        .then((d) => alive && setSpotNow(d?.nifty_spot > 0 ? d.nifty_spot : null))
         .catch(() => {});
       api('/api/expiry/status')
         .then((d) => alive && setAlert(d?.alert || null))
@@ -58,7 +62,7 @@ function RegimeBanner({ check }) {
   const regimeLabel = rv.view.regime?.label || '--';
   const vixNow = rv.view.context?.vix;
   const liveChain = opt?.live || null;
-  const mpPct = spotVsMaxPain(liveChain?.spot, liveChain?.max_pain);
+  const mpPct = spotVsMaxPain(spotNow, liveChain?.max_pain);
   const dir = check?.result?.direction;
   const conflict =
     score !== null &&

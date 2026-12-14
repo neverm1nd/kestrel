@@ -17,7 +17,7 @@ class Costs(unittest.TestCase):
     def test_charges_add_up(self):
         # ₹10,000 bought, ₹6,000 sold, 2 orders
         fees = costs.charges(10000, 6000, 2)
-        brokerage, txn, sebi = 40, 0.0003503 * 16000, 16000 * 1e-6
+        brokerage, txn, sebi = 2 * min(20, 0.0003 * 8000), 0.0003503 * 16000, 16000 * 1e-6  # 0.03% per order, under Rs 20
         expect = brokerage + 9 + txn + sebi + 0.3 + 0.18 * (brokerage + txn + sebi)   # STT 0.15% of ₹6,000 sold
         self.assertAlmostEqual(fees, expect, places=6)
 

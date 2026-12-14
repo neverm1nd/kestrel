@@ -52,7 +52,10 @@ export default function Analytics() {
     loadEmotions();
   }, [loadEmotions]);
 
-  const winRate = perf?.win_rate;
+  // Field names match PerformanceMetrics (core/models.py). Win rate is already in per cent.
+  const winRate = perf?.win_rate_pct;
+  const finite = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  const slip = (v, n) => (n ? money(v || 0) : '--');
   // Emotions come back as {message} when there are no closed trades, so only real entries count.
   const emotionRows = emotions && !emotions.message ? Object.entries(emotions) : [];
 
@@ -62,11 +65,11 @@ export default function Analytics() {
         <Metric label="Total Trades" value={perf?.total_trades ?? 0} />
         <Metric
           label="Win Rate"
-          value={winRate != null ? (winRate * 100).toFixed(1) + '%' : '--'}
-          valueTone={winRate >= 0.5 ? 'up' : winRate ? 'down' : ''}
+          value={winRate != null ? winRate.toFixed(1) + '%' : '--'}
+          valueTone={winRate >= 50 ? 'up' : winRate ? 'down' : ''}
         />
-        <Metric label="Total P&L" value={money(perf?.total_pnl || 0)} valueTone={toneOf(perf?.total_pnl)} />
-        <Metric label="Avg per Trade" value={money(perf?.avg_pnl || 0)} valueTone={toneOf(perf?.avg_pnl)} />
+        <Metric label="Net P&L (after charges)" value={money(perf?.total_pnl || 0)} valueTone={toneOf(perf?.total_pnl)} />
+        <Metric label="Expectancy / trade" value={money(perf?.expectancy || 0)} valueTone={toneOf(perf?.expectancy)} />
       </div>
 
       <div className="grid-2">
@@ -79,15 +82,22 @@ export default function Analytics() {
           ) : (
             <>
               <div className="metric-row" style={PERF_ROW}>
-                <Metric label="Winners" value={perf.winners || 0} valueTone="up" small />
-                <Metric label="Losers" value={perf.losers || 0} valueTone="down" small />
+                <Metric label="Winners" value={perf.winning_trades || 0} valueTone="up" small />
+                <Metric label="Losers" value={perf.losing_trades || 0} valueTone="down" small />
                 <Metric label="Avg Win" value={money(perf.avg_win || 0)} valueTone="up" small />
                 <Metric label="Avg Loss" value={money(perf.avg_loss || 0)} valueTone="down" small />
               </div>
               <div className="metric-row" style={PERF_ROW}>
-                <Metric label="Best Trade" value={money(perf.best_trade || 0)} valueTone="up" small />
-                <Metric label="Worst Trade" value={money(perf.worst_trade || 0)} valueTone="down" small />
+                <Metric label="Profit Factor" value={finite(perf.profit_factor) != null ? perf.profit_factor.toFixed(2) : perf.winning_trades > 0 ? '∞' : '--'} small />
+                <Metric label="Max Drawdown" value={money(perf.max_drawdown_inr || 0)} valueTone="down" small />
+                <Metric label="Best Trade" value={money(perf.largest_win || 0)} valueTone="up" small />
+                <Metric label="Worst Trade" value={money(perf.largest_loss || 0)} valueTone="down" small />
+              </div>
+              <div className="metric-row" style={PERF_ROW}>
                 <Metric label="Max Streak" value={`${perf.max_win_streak || 0}W / ${perf.max_loss_streak || 0}L`} small />
+                <Metric label="Est. Charges" value={money(perf.total_charges || 0)} small />
+                <Metric label="Entry Slippage" value={money(perf.avg_entry_slippage_inr || 0)} small />
+                <Metric label="Exit Slippage" value={slip(perf.avg_exit_slippage_inr, perf.measured_exit_trades)} small />
               </div>
             </>
           )}

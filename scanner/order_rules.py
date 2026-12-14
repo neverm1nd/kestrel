@@ -79,7 +79,7 @@ def partial_action(hedge_filled: bool, short_filled: bool) -> str | None:
 EXEC_START_MIN = 9 * 60 + 25     # 09:25 IST: no Telegram OK before this
 EXEC_END_MIN = 15 * 60 + 15      # 15:15 IST: no Telegram OK after this
 VIX_SPIKE_PCT = 8.0              # intraday India VIX up this much blocks new short premium
-SHORT_PREMIUM = {"credit_spread", "iron_condor"}
+SHORT_PREMIUM = {"credit_spread", "iron_condor", "directional_credit"}
 FREEZE_QTY = {"NIFTY": 1800, "BANKNIFTY": 600}   # NSE freeze quantity per order, in units
 
 

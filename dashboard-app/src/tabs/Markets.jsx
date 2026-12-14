@@ -58,7 +58,7 @@ export default function Markets() {
 
   // Group global indices by region, one header per region, in the order each region first appears.
   // Rows of a region are kept together, so a region never gets a second header further down.
-  const grouped = [];
+  const regionRows = [];
   if (Array.isArray(global)) {
     const byRegion = new Map();
     for (const r of global) {
@@ -66,8 +66,8 @@ export default function Markets() {
       byRegion.get(r.region).push(r);
     }
     for (const [region, rows] of byRegion) {
-      grouped.push({ header: region });
-      for (const r of rows) grouped.push({ row: r });
+      regionRows.push({ header: region });
+      for (const r of rows) regionRows.push({ row: r });
     }
   }
 
@@ -96,7 +96,7 @@ export default function Markets() {
                 </tr>
               </thead>
               <tbody>
-                {grouped.map((g, i) =>
+                {regionRows.map((g, i) =>
                   g.header ? (
                     <tr key={'h' + i}>
                       <td colSpan={4} className="region">{g.header}</td>

@@ -232,6 +232,11 @@ class PerformanceMetrics:
     # Drawdown
     max_drawdown_pct: float = 0.0
     max_drawdown_inr: float = 0.0
+    # Costs and execution (estimated charges; slippage in Rs per trade, positive = cost)
+    total_charges: float = 0.0
+    avg_entry_slippage_inr: float = 0.0
+    avg_exit_slippage_inr: float = 0.0
+    measured_exit_trades: int = 0
     # Streaks
     max_win_streak: int = 0
     max_loss_streak: int = 0

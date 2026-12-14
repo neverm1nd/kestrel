@@ -300,3 +300,28 @@ kite:
   api_key: "${KITE_API_KEY}"
   api_secret: "${KITE_API_SECRET}"
   redirect_url: "http://127.0.0.1:8000/auth/callback"
+
+
+# ── Exits and order safety (scanner/exit_rules.py) ──────────────
+exits:
+  # false: hard stops, gamma guard and profit lock send alerts with one-tap exit buttons.
+  # Flip to true only after 3 sessions of live alert verification.
+  auto_execute_exits: false
+  # Always auto-executes: closes every open option position when the day's loss reaches this amount.
+  kill_switch_daily_loss_inr: 51491
+  hard_stop:
+    credit_pct_2plus_dte: 100      # % of net credit received, 2 or more days to expiry
+    credit_pct_0_1_dte: 75         # % of net credit received, 0 or 1 day to expiry
+    debit_pct: 40                  # % of debit paid
+  # Always auto-executes.
+  squareoff:
+    mis_time: "15:12"              # all MIS (intraday) option positions
+    nrml_expiry_day_time: "15:15"  # NRML positions expiring today. NRML with 1+ days left stay open overnight.
+  gamma_guard:                     # 0 and 1 DTE only
+    tier1_spot_pct: 0.20           # warning alert
+    tier2_spot_pct: 0.15           # exit trigger
+    tier2_short_delta: 0.40        # exit trigger: |delta| of a short leg
+  max_spread:                      # blocks an approval while the book is too wide
+    pct_of_mid: 1.5
+    abs_inr: 2.50
+    abs_below_price: 150           # the absolute limit applies to options priced under this

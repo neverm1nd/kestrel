@@ -18,8 +18,13 @@ function Row({ k, children }) {
 }
 
 export default function ExpiryTools() {
-  // The expiry read fills the payoff spot, as in the old dashboard.
+  // The expiry read fills the payoff spot, as in the old dashboard. Until then, the live NIFTY spot does.
   const [spot, setSpot] = useState('');
+  useEffect(() => {
+    api('/api/live/snapshot')
+      .then((d) => setSpot((cur) => (cur === '' && d?.nifty_spot > 0 ? String(Math.round(d.nifty_spot)) : cur)))
+      .catch(() => {});
+  }, []);
   return (
     <div className="pro-grid">
       <ExpiryRead onSpot={setSpot} />
@@ -42,12 +47,14 @@ function ExpiryRead({ onSpot }) {
     setOut({ text: 'Reading chain…' });
     try {
       const d = await api('/api/pro/expiry-read?underlying=' + under);
+      // Max pain comes from the stored NIFTY reading every other screen uses, not the fresh chain.
+      const ctx = under === 'NIFTY' ? await api('/api/market/option-context?underlying=NIFTY').catch(() => null) : null;
       if (d.error) {
         setOut({ text: d.error });
         return;
       }
       onSpot(String(d.spot));
-      setOut({ d });
+      setOut({ d, sharedMaxPain: ctx?.live?.max_pain ?? null, sharedAsOf: ctx?.live?.ts ?? null });
     } catch (e) {
       setOut({ text: 'Failed: ' + e.message });
     }
@@ -63,13 +70,13 @@ function ExpiryRead({ onSpot }) {
       </div>
       <div className="mono-body">
         {out?.text && <div className="muted">{out.text}</div>}
-        {out?.d && <ExpiryView d={out.d} />}
+        {out?.d && <ExpiryView d={out.d} sharedMaxPain={out.sharedMaxPain} sharedAsOf={out.sharedAsOf} />}
       </div>
     </Panel>
   );
 }
 
-function ExpiryView({ d }) {
+function ExpiryView({ d, sharedMaxPain, sharedAsOf }) {
   const em = d.expected_move;
   const readTone = d.read === 'RANGE-LEANING' ? 'green-text' : d.read === 'TREND-RISK' ? 'red-text' : 'amber';
   return (
@@ -82,7 +89,11 @@ function ExpiryView({ d }) {
           : '—'}
       </Row>
       <Row k="Call wall / put wall">{`${xnum(d.call_wall)} / ${xnum(d.put_wall)}`}</Row>
-      <Row k="Max pain / PCR">{`${xnum(d.max_pain)} / ${xnum(d.pcr)}`}</Row>
+      <Row k="Max pain / PCR">
+        {sharedMaxPain != null
+          ? `${xnum(sharedMaxPain)} (stored reading ${sharedAsOf ? sharedAsOf.slice(11, 16) : '--'}) / ${xnum(d.pcr)}`
+          : `${xnum(d.max_pain)} (fresh chain) / ${xnum(d.pcr)}`}
+      </Row>
       <div style={{ margin: '8px 0' }}>
         <span className={`${readTone} strong`}>{d.read}</span> — {d.structure_family}
       </div>
@@ -101,12 +112,17 @@ const blankLeg = () => ({ side: 'SELL', type: 'CE', strike: '', premium: '', lot
 
 function Payoff({ spot, setSpot }) {
   const [lot, setLot] = useState('75'); // NIFTY lot size, as in Trade → Proposals
-  const [legs, setLegs] = useState([{ side: 'SELL', type: 'CE', strike: '23000', premium: '100', lots: '1' }]);
+  // NIFTY strikes are 50 points apart. New legs default to the strike nearest the spot.
+  const atm = Number(spot) > 0 ? Math.round(Number(spot) / 50) * 50 : null;
+  const [legs, setLegs] = useState([{ side: 'SELL', type: 'CE', strike: '', premium: '100', lots: '1' }]);
+  useEffect(() => {
+    if (atm) setLegs((ls) => ls.map((l) => (l.strike === '' ? { ...l, strike: String(atm) } : l)));
+  }, [atm]);
   const [out, setOut] = useState(null);
 
   const setLeg = (i, key, value) => setLegs((ls) => ls.map((l, j) => (j === i ? { ...l, [key]: value } : l)));
   const removeLeg = (i) => setLegs((ls) => ls.filter((_, j) => j !== i));
-  const addLeg = () => setLegs((ls) => [...ls, blankLeg()]);
+  const addLeg = () => setLegs((ls) => [...ls, { ...blankLeg(), strike: atm ? String(atm) : '' }]);
 
   async function compute() {
     const parsed = [];
@@ -151,7 +167,8 @@ function Payoff({ spot, setSpot }) {
           Lot size <input type="number" className="input small-input" value={lot} onChange={(e) => setLot(e.target.value)} />
         </label>
       </div>
-      <table className="data-table">
+      <div className="table-wrap" style={{ overflowX: 'auto' }}>
+      <table className="data-table" style={{ minWidth: 520 }}>
         <thead>
           <tr>
             <th>Side</th>
@@ -178,13 +195,13 @@ function Payoff({ spot, setSpot }) {
                 </select>
               </td>
               <td className="num">
-                <input type="number" className="input small-input" value={l.strike} onChange={(e) => setLeg(i, 'strike', e.target.value)} />
+                <input type="number" className="input small-input" style={{ width: 96 }} value={l.strike} onChange={(e) => setLeg(i, 'strike', e.target.value)} />
               </td>
               <td className="num">
-                <input type="number" step="0.05" className="input small-input" value={l.premium} onChange={(e) => setLeg(i, 'premium', e.target.value)} />
+                <input type="number" step="0.05" className="input small-input" style={{ width: 88 }} value={l.premium} onChange={(e) => setLeg(i, 'premium', e.target.value)} />
               </td>
               <td className="num">
-                <input type="number" min="1" className="input small-input" value={l.lots} onChange={(e) => setLeg(i, 'lots', e.target.value)} />
+                <input type="number" min="1" className="input small-input" style={{ width: 72 }} value={l.lots} onChange={(e) => setLeg(i, 'lots', e.target.value)} />
               </td>
               <td>
                 <Btn small onClick={() => removeLeg(i)} disabled={legs.length === 1}>Remove</Btn>
@@ -193,6 +210,7 @@ function Payoff({ spot, setSpot }) {
           ))}
         </tbody>
       </table>
+      </div>
       <div className="inline-row">
         <Btn small onClick={addLeg}>Add leg</Btn>
         <Btn onClick={compute}>Compute</Btn>

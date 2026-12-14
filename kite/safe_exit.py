@@ -152,6 +152,9 @@ def close_one(kite, order_mgr, sym: str, exch: str, side: str, qty: int, tag: st
             q = (kite.quote([key]) or {}).get(key) or {}
         except Exception as e:
             q, last_err = {}, f"quote failed: {e}"
+        if step == 0:
+            from core import exit_refs
+            exit_refs.record(exch, sym, side, q)
         price = limit_price(q, side, step)
         if price is None:
             last_err = "no price in the order book"

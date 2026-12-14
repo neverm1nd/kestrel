@@ -1,3 +1,4 @@
+import { nseOpen } from './marketHours.js';
 import { useEffect, useRef, useState } from 'react';
 import { useStore } from './store.jsx';
 
@@ -42,7 +43,7 @@ export function useLiveTicks(group, tokens) {
 export function LiveBadge() {
   const { liveStatus } = useStore();
   const map = {
-    live: ['● LIVE · streaming', 'live'],
+    live: nseOpen() ? ['● LIVE · streaming', 'live'] : ['CLOSED · last tick', 'dim'],
     connecting: ['connecting…', 'amber'],
     offline: ['offline · polling every 10–30s', 'dim'],
   };

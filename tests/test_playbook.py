@@ -17,13 +17,16 @@ class TagTests(unittest.TestCase):
     def test_rules(self):
         self.assertEqual(playbook.strategy_tag(0.1, 2.0), playbook.SELL)
         self.assertEqual(playbook.strategy_tag(0.3, 0.5), playbook.CREDIT)
-        self.assertEqual(playbook.strategy_tag(-0.4, -1.0), playbook.DEBIT)
+        self.assertEqual(playbook.strategy_tag(-0.6, -1.0, dte=3), playbook.DEBIT)
         self.assertEqual(playbook.strategy_tag(0.1, -1.0), playbook.CHOP)
         # 0.25 to 0.35 with IV - RV at or below 0 used to fall in a gap. Now it is DEBIT.
-        self.assertEqual(playbook.strategy_tag(0.3, -1.0), playbook.DEBIT)
-        self.assertEqual(playbook.strategy_tag(-0.27, 0.0), playbook.DEBIT)
+        self.assertIsNone(playbook.strategy_tag(0.3, -1.0, dte=3))   # mild bias at 2+ DTE: no debit
+        self.assertEqual(playbook.strategy_tag(-0.27, 0.0, dte=0), playbook.DIRECTIONAL_CREDIT)
         self.assertEqual(playbook.strategy_tag(0.3, 0.5), playbook.CREDIT)
         self.assertIsNone(playbook.strategy_tag(None, 1.0))
+        self.assertEqual(playbook.strategy_tag(0.6, -1.0, dte=3), playbook.DEBIT)
+        self.assertEqual(playbook.strategy_tag(0.6, -1.0, dte=1), playbook.DIRECTIONAL_CREDIT)
+        self.assertIsNone(playbook.strategy_tag(0.6, -1.0, dte=None))
 
 
 class ChecklistTests(unittest.TestCase):

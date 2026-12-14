@@ -25,8 +25,9 @@ def units_per_lot(inst: dict) -> float | None:
     return float(inst.get("lot_size") or 0) or None
 
 
-def budget(account_value: float, pct: float) -> float:
-    return account_value * pct / 100
+def budget(account_value: float, pct: float, event_multiplier: float = 1.0) -> float:
+    """Rupee budget for a risk percentage. event_multiplier is 0.5 inside the event blackout (core/event_blackout)."""
+    return account_value * pct / 100 * event_multiplier
 
 
 def full_lots(entry: float, stop: float, per_lot: float, budget_inr: float) -> int:

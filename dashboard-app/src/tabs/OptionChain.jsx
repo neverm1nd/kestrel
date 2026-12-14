@@ -4,7 +4,8 @@ import { useStore } from '../store.jsx';
 import { Btn, Empty, Select } from '../components/ui.jsx';
 import { useLiveTicks, LiveBadge } from '../live.jsx';
 import { fmtDate } from '../dates.js';
-import { grouped } from '../numfmt.js';
+import { grouped, signed } from '../numfmt.js';
+import { spotVsMaxPain } from '../levels.js';
 
 const UNDERLYINGS = [
   ['NIFTY', 'NIFTY 50'],
@@ -34,6 +35,29 @@ export default function OptionChain() {
   const [expiries, setExpiries] = useState(null); // groups from /api/expiries
   const [expiry, setExpiry] = useState('');
   const [chain, setChain] = useState(null);
+  // NIFTY max pain (stored chain reading) and live spot: the same numbers Dashboard shows.
+  const [levels, setLevels] = useState(null);
+  useEffect(() => {
+    let alive = true;
+    const pull = () =>
+      Promise.all([
+        api('/api/market/option-context?underlying=NIFTY').catch(() => null),
+        api('/api/live/snapshot').catch(() => null),
+      ]).then(([ctx, snap]) => {
+        if (!alive) return;
+        const live = ctx?.live || null;
+        setLevels({
+          maxPain: typeof live?.max_pain === 'number' ? live.max_pain : null,
+          spot: typeof snap?.nifty_spot === 'number' && snap.nifty_spot > 0 ? snap.nifty_spot : null,
+        });
+      });
+    pull();
+    const id = setInterval(pull, 30000);
+    return () => {
+      alive = false;
+      clearInterval(id);
+    };
+  }, []);
   const [status, setStatus] = useState('');
   const [head, setHead] = useState('Pick an underlying and expiry.');
   const ticks = useLiveTicks(
@@ -129,8 +153,8 @@ export default function OptionChain() {
         )}
       </div>
 
-      {chain && <ChainTable d={chain} ticks={ticks} />}
-      {chain && <ChainFooter d={chain} />}
+      {chain && <ChainTable d={chain} ticks={ticks} maxPain={chain.underlying === 'NIFTY' && levels?.maxPain != null ? levels.maxPain : chain.max_pain} />}
+      {chain && <ChainFooter d={chain} levels={levels} />}
     </div>
   );
 }
@@ -153,7 +177,7 @@ function ivCell(leg) {
   return <span title="Deep in the money: IV can't be solved from this price">n/a</span>;
 }
 
-function ChainTable({ d, ticks }) {
+function ChainTable({ d, ticks, maxPain }) {
   return (
     <div className="table-wrap">
       <table className="chain-table">
@@ -194,7 +218,7 @@ function ChainTable({ d, ticks }) {
                 <td className="num muted">{ivCell(c)}</td>
                 <td className="center strong nowrap">
                   {fmtN(r.strike)}
-                  {r.strike === d.max_pain && (
+                  {r.strike === maxPain && (
                     <span className="purple" title="Max pain: the strike where option sellers lose the least at expiry">
                       {' '}◆
                     </span>
@@ -219,16 +243,21 @@ function ChainTable({ d, ticks }) {
   );
 }
 
-function ChainFooter({ d }) {
-  const sp = d.spot_vs_max_pain;
+function ChainFooter({ d, levels }) {
+  // NIFTY uses the same stored max pain and live spot as Dashboard, so the percentage agrees there.
+  const stored = d.underlying === 'NIFTY' && levels?.maxPain != null && levels?.spot != null;
+  const mp = stored ? levels.maxPain : d.max_pain;
+  const spot = stored ? levels.spot : d.spot;
+  const mpPct = spotVsMaxPain(spot, mp);
+  const sp = mpPct === null ? null : { points: spot - mp, pct: mpPct };
   const ivp = d.iv_percentile;
   const ivpText = ivp.percentile !== null ? ivp.percentile + '%' : `collecting ${ivp.samples}/${ivp.needed || 20} days`;
   const cells = [
     { label: 'PCR', value: d.pcr, sub: 'Put OI ÷ Call OI' },
     {
       label: 'Max Pain',
-      value: fmtN(d.max_pain),
-      sub: sp ? `Spot ${sp.points >= 0 ? '+' : ''}${fmtN(sp.points)} (${sp.pct}%)` : '',
+      value: fmtN(mp),
+      sub: sp ? `Spot ${signed(sp.points, 0)} (${signed(sp.pct, 2, '%')})` : '',
       tone: sp ? (sp.points >= 0 ? 'up' : 'down') : '',
     },
     { label: 'ATM IV', value: d.atm_iv !== null ? d.atm_iv + '%' : '—', sub: 'annualised' },

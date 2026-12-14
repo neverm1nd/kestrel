@@ -57,6 +57,13 @@ const pct = pctText;
 const num = (n, d = 2) => (isNum(n) ? n.toFixed(d) : '--');
 const isNum = (n) => typeof n === 'number' && Number.isFinite(n);
 
+// Futures price against its session VWAP. Shows why there is no reading when there is none.
+function vwapLine(v) {
+  if (!v) return 'VWAP --';
+  if (v.error) return `VWAP ${v.error}`;
+  return `VWAP ${Number(v.vwap).toLocaleString('en-IN', { maximumFractionDigits: 2 })} · ${v.side} (${signed(v.pct, 2, '%')})`;
+}
+
 export default function Overview({ onNavigate }) {
   const [now, setNow] = useState(() => new Date());
   const [snap, setSnap] = useState(null);
@@ -65,6 +72,8 @@ export default function Overview({ onNavigate }) {
   const [ve, setVe] = useState(null); // live volatility edge: same feed as Day Trend
   const [opt, setOpt] = useState(null); // latest stored NIFTY chain reading: same source as Day Trend and Proposals
   const [funds, setFunds] = useState(null); // /api/live/funds: the one source for margin and MTM
+  const [vwapN, setVwapN] = useState(null); // NIFTY futures VWAP from 1-minute bars
+  const [vwapB, setVwapB] = useState(null); // BANKNIFTY futures VWAP
   const [liveRisk, setLiveRisk] = useState(null);
   const [expiry, setExpiry] = useState(null);
   const [pending, setPending] = useState([]);
@@ -88,6 +97,8 @@ export default function Overview({ onNavigate }) {
       grab('/api/live/snapshot', setSnap),
       grab('/api/risk', setRisk),
       grab('/api/live/funds', setFunds),
+      grab('/api/market/vwap?underlying=NIFTY', setVwapN),
+      grab('/api/market/vwap?underlying=BANKNIFTY', setVwapB),
       grab('/api/volatility/edge', setVe),
       grab('/api/market/option-context', setOpt),
       grab('/api/live/risk', setLiveRisk),
@@ -128,7 +139,7 @@ export default function Overview({ onNavigate }) {
   // Max pain and its spot come from one chain reading. Falls back to the 09:20 straddle when none is stored.
   const liveChain = opt?.live || null;
   const maxPain = isNum(liveChain?.max_pain) ? liveChain.max_pain : isNum(straddle?.max_pain) ? straddle.max_pain : null;
-  const mpDist = spotVsMaxPain(liveChain?.spot, liveChain?.max_pain);
+  const mpDist = spotVsMaxPain(nifty, maxPain);
   const niftyExp = expiry?.expiries?.find((e) => e.underlying === 'NIFTY');
   const scan = nextScan(now);
   const entry = entryWindow(now);
@@ -193,12 +204,13 @@ export default function Overview({ onNavigate }) {
           <div className="metric-label">NIFTY 50</div>
           <div className="metric-value">{nifty ? nifty.toLocaleString('en-IN') : '--'}</div>
           <div className={`metric-sub ${pnlClass(snap?.nifty_change_pct)}`}>{pct(snap?.nifty_change_pct)}</div>
-          <div className="muted tiny">Max pain {maxPain ? maxPain.toLocaleString('en-IN') : '--'} ({pct(mpDist)}) · VWAP not in feed</div>
+          <div className="muted tiny">Max pain {maxPain ? maxPain.toLocaleString('en-IN') : '--'} ({pct(mpDist)}) · {vwapLine(vwapN)}</div>
         </section>
         <section className="metric">
           <div className="metric-label">BANK NIFTY</div>
           <div className="metric-value">{bnf ? bnf.toLocaleString('en-IN') : '--'}</div>
           <div className={`metric-sub ${pnlClass(snap?.banknifty_change_pct)}`}>{pct(snap?.banknifty_change_pct)}</div>
+          <div className="muted tiny">{vwapLine(vwapB)}</div>
         </section>
         <section className="metric">
           <div className="metric-label">Volatility &amp; range</div>

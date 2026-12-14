@@ -109,6 +109,10 @@ def approve(order_mgr, kite, pid: str, style: str = "limit", emotion: str = "cal
                     "message": (f"{pid}: {prop.underlying} spot moved {moved:+.2f}% since the proposal "
                                 f"(limit {rules.spot_limit_pct(dte):.2f}%). Nothing was placed. "
                                 f"Fresh spot {now_spot:,.2f}. Confirm again within {mins} minutes.")}
+        spread_block = _spread_block(kite, prop)
+        if spread_block:
+            return {"ok": False, "stale": False, "result": None,
+                    "message": f"{pid} not placed: {spread_block} Nothing was placed. Try again when the book tightens."}
         if style == "market":
             for leg in prop.legs:
                 leg.order_type = "MARKET"
@@ -136,3 +140,23 @@ def approve(order_mgr, kite, pid: str, style: str = "limit", emotion: str = "cal
                             "(see the unwind note). Check your positions in Kite now.")}
     return {"ok": False, "result": res,
             "message": f"NOT placed {pid}: {res.get('error') or 'unknown reason'}."}
+
+
+def _spread_block(kite, prop) -> str | None:
+    """The max-spread guard: the first leg whose book is too wide or one-sided, or None when all pass."""
+    from scanner import exit_rules
+    if kite is None:
+        return "Kite is not connected, so the order book cannot be checked."
+    for leg in prop.legs:
+        key = f"{leg.exchange}:{leg.tradingsymbol}"
+        try:
+            q = (kite.quote([key]) or {}).get(key) or {}
+        except Exception as e:
+            return f"cannot read the order book for {key} ({e})."
+        d = q.get("depth") or {}
+        bid = float(((d.get("buy") or [{}])[0]).get("price") or 0)
+        ask = float(((d.get("sell") or [{}])[0]).get("price") or 0)
+        ok, why = exit_rules.spread_guard(bid, ask, float(q.get("last_price") or 0) or None)
+        if not ok:
+            return f"{key}: {why}."
+    return None

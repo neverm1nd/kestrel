@@ -139,7 +139,8 @@ class JournalSync(unittest.TestCase):
                 {"tradingsymbol": "L1", "quantity": 0, "pnl": -1200.0},
                 {"tradingsymbol": "S1", "quantity": 0, "pnl": 500.0}]})
             out = journal_sync.sync(gone, j)
-            self.assertEqual(out, [{"id": tid, "pnl": -700.0, "known": True}])
+            self.assertEqual([{k: o[k] for k in ("id", "pnl", "known")} for o in out],
+                             [{"id": tid, "pnl": -700.0, "known": True}])   # charges are 0 here: no turnover in the net rows
             t = j.get_trade(tid)
             self.assertEqual((t["status"], t["pnl_net"]), ("exited", -700.0))
 

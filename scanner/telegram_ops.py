@@ -562,9 +562,12 @@ def _watch(bot: _Bot) -> None:
         except Exception as e:
             logger.warning(f"Expiry monitor: {e}")
         try:
-            from scanner import trail_stop
-            om = _ctx["order_mgr"]() if callable(_ctx["order_mgr"]) else _ctx["order_mgr"]
-            trail_stop.tick(_kite(), om, bot.send)
+            # The trailing stop runs on the live feed (scanner/exit_monitor.py). This minute REST pass is the
+            # fallback, used only while the feed is not delivering fresh ticks, so the two never both act.
+            from scanner import exit_monitor, trail_stop
+            if not exit_monitor.feed_healthy():
+                om = _ctx["order_mgr"]() if callable(_ctx["order_mgr"]) else _ctx["order_mgr"]
+                trail_stop.tick(_kite(), om, bot.send)
         except Exception as e:
             logger.warning(f"Trailing stop: {e}")
         try:
@@ -650,14 +653,7 @@ def _watch(bot: _Bot) -> None:
                 _sent_today.add(f"{day}-streak")
                 bot.send(f"Loss-streak pause: the last losing trades in a row hit the limit. New proposals are "
                          f"paused until {until:%d-%b %H:%M}. Exits still run.")
-            if _market_hours(now):
-                # Automatic profit-lock and gamma exits: every minute in market hours.
-                try:
-                    from scanner import risk_exit_monitor
-                    om = _ctx["order_mgr"]() if callable(_ctx["order_mgr"]) else _ctx["order_mgr"]
-                    risk_exit_monitor.tick(_kite(), om, bot.send, now)
-                except Exception as e:
-                    logger.warning(f"Risk exit monitor: {e}")
+            # Profit lock, hard stop and gamma guard run on the live feed: scanner/exit_monitor.py.
             if _market_hours(now) or engine_slot_due(now):
                 # The hourly P&L/limit lines now ride on the hourly health message (connection_watch).
                 _engine_check(bot)
@@ -771,8 +767,10 @@ def summary_text(title: str, net: list[dict], risk, journal, today_iso: str) -> 
     if risk is not None:
         try:
             r = risk._risk
+            from datetime import datetime as _dt
             lines.append(f"Week ₹{risk._get_weekly_pnl():,.0f} of −₹{r['max_weekly_loss_inr']:,.0f} · "
-                         f"Month ₹{risk._get_monthly_pnl():,.0f} of −₹{r['max_monthly_loss_inr']:,.0f}")
+                         f"Month ₹{risk._get_monthly_pnl():,.0f} of −₹{r['max_monthly_loss_inr']:,.0f} "
+                         f"(as of {_dt.now().strftime('%H:%M')} IST)")
         except Exception as e:
             logger.warning(f"Summary limits read failed: {e}")
     return "\n".join(lines)

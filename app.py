@@ -266,6 +266,14 @@ async def lifespan(app: FastAPI):
     history_task = asyncio.create_task(_market_history_loop())
     postmarket_task = asyncio.create_task(_post_market_loop())
     try:
+        from scanner import exit_monitor
+        from scanner import telegram_ops as _tg_alert
+        exit_monitor.start(lambda: _get_stream() if kite_auth and kite_auth.is_authenticated else None,
+                           lambda: kite_auth.get_kite() if kite_auth and kite_auth.is_authenticated else None,
+                           lambda: order_mgr, lambda text, buttons=None, silent=False: _tg_alert.send_alert(text, buttons, silent))
+    except Exception as e:
+        logger.warning(f"Exit monitor not started: {e}")
+    try:
         from scanner import telegram_ops as tg
         tg.configure(lambda: kite_auth.get_kite() if kite_auth and kite_auth.is_authenticated else None,
                      lambda: order_mgr, risk_mgr, journal)
@@ -915,12 +923,10 @@ async def start_monitor(interval: int = 10):
     """Start the position monitor (checks every N seconds)."""
     if not position_monitor:
         raise HTTPException(400, "Not authenticated.")
-    if position_monitor.is_running:
-        return {"status": "already_running"}
-
-    # Start in background
-    asyncio.create_task(position_monitor.start(interval))
-    return {"status": "started", "interval_seconds": interval}
+    # Retired: the legacy poller sent market-order stops. Exits now run from the live-tick monitor
+    # (scanner/exit_monitor.py, status at /api/exit-monitor), which places limit orders only.
+    return {"status": "retired", "message": "Exits run from the live-tick monitor (/api/exit-monitor). "
+            "The old poller is no longer started."}
 
 
 @app.post("/api/monitor/stop")
@@ -1765,6 +1771,22 @@ def _get_stream():
         _stream = LiveStream(kite.api_key, kite.access_token)
         _stream_key = key
     return _stream
+
+
+@app.get("/api/market/vwap")
+async def market_vwap(underlying: str = "NIFTY"):
+    """Intraday VWAP of the nearest futures (1-minute bars from 09:15) and the futures price against it."""
+    from scanner import vwap as vw
+    from scanner.options_chain import now_ist
+    kite = kite_auth.get_kite() if kite_auth and kite_auth.is_authenticated else None
+    return await asyncio.to_thread(vw.for_underlying, kite, underlying, now_ist())
+
+
+@app.get("/api/exit-monitor")
+async def exit_monitor_status():
+    """Latest readings from the position monitor: per position MTM, net delta, gamma tier, profit lock."""
+    from scanner import exit_monitor
+    return exit_monitor.status()
 
 
 @app.websocket("/ws/ticks")

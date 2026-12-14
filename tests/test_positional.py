@@ -55,7 +55,7 @@ class Hold(unittest.TestCase):
         self.assertIn("RELIANCE26DEC1400CE", self.sent[0].split("Kept overnight")[1])
         self.assertEqual(eod.tick(ex, om, self.notify, at(15, 15)), ["closed"])
         self.assertEqual(ex.net["RELIANCE26DEC1400CE"], 500)                  # held NRML: kept
-        self.assertEqual(ex.net["RELIANCE26DEC1500CE"], 0)                    # not on the list: closed
+        self.assertEqual(ex.net["RELIANCE26DEC1500CE"], -500)                # NRML with 14 days left: kept (exits.squareoff rule)
         self.assertEqual(ex.net["TCS26DEC3500CE"], 0)                         # MIS: never kept
         self.assertEqual(ex.net["NIFTY26D0826000CE"], 0)
         self.assertTrue(all(p == "MIS" for s, p in zip([c[0] for c in ex.calls], ex.order_products)

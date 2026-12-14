@@ -453,9 +453,17 @@ class RiskManager:
         """
         issues = []
 
+        # Event blackout (24h around high-impact events): short-gamma structures are blocked, and every other
+        # position is sized at half.
+        from core import event_blackout as eb
+        blackout = eb.today_status()
+        blocked = eb.strategy_blocked(strategy, blackout)
+        if blocked:
+            issues.append(blocked)
+
         # Per-trade risk limit: the same figures the engine sizes to (capital mode and drawdown scaling).
-        max_risk_inr = self.max_risk_per_trade_inr()
-        max_risk_pct = self.current_risk_pct()
+        max_risk_inr = self.max_risk_per_trade_inr() * blackout["size_multiplier"]
+        max_risk_pct = self.current_risk_pct() * blackout["size_multiplier"]
         risk_pct = (risk_inr / self.effective_capital()) * 100
 
         if risk_inr > max_risk_inr:
@@ -626,6 +634,10 @@ class RiskManager:
                 self._risk["max_risk_per_trade_inr"],
                 self._capital * self._risk["max_risk_per_trade_pct"] / 100,
             )
+
+        # Event blackout: half size inside the 24h window around high-impact events.
+        from core import event_blackout as eb
+        max_risk *= eb.today_status()["size_multiplier"]
 
         # Regime-based size multiplier
         regime_mult = 1.0

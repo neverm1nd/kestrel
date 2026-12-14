@@ -897,3 +897,16 @@ select.input { width: auto; min-width: 12rem; max-width: 100%; }
 select.input.run-select { min-width: 18rem; }
 input.input[placeholder^="Search"] { min-width: 14rem; }
 .rules-drawer summary { cursor: pointer; }
+
+/* Plain-English market view (components/MarketView.jsx) */
+.mv-headline { font-size: 1.05rem; font-weight: 600; margin-bottom: 10px; }
+.mv-headline.up { color: var(--up, #2fbf71); }
+.mv-headline.down { color: var(--down, #e5534b); }
+.mv-section { margin-top: 10px; }
+.mv-title { font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.06em; opacity: 0.7; margin-bottom: 2px; }
+.mv-line { margin: 2px 0; line-height: 1.45; }
+
+/* Sidebar: collapsible Research & Tools section */
+.research-block { margin-top: 12px; border-top: 1px solid rgba(255, 255, 255, 0.06); padding-top: 8px; }
+.research-toggle { width: 100%; }
+.research-item { width: 100%; padding-left: 18px; }

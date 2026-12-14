@@ -1,5 +1,7 @@
 // One definition for each derived number, used on Dashboard, Day Trend and Proposals.
 
+import { fmtDate } from './dates.js';
+
 export const isNum = (x) => typeof x === 'number' && Number.isFinite(x);
 
 export const pctText = (x) => (isNum(x) ? (x > 0 ? '+' : '') + x.toFixed(2) + '%' : '--');
@@ -19,4 +21,12 @@ export function ivRv(iv, rv) {
     rv: rvN,
     spread: ivN === null || rvN === null ? null : Math.round((ivN - rvN) * 100) / 100,
   };
+}
+
+// The one max pain figure for a screen: live chain, then the straddle snapshot, then Prev Close.
+export function maxPainSource(live, straddle, prevClose) {
+  if (isNum(live?.max_pain)) return { value: live.max_pain, source: 'live', label: 'live chain' };
+  if (isNum(straddle?.max_pain)) return { value: straddle.max_pain, source: 'straddle', label: 'straddle snapshot' };
+  if (isNum(prevClose?.max_pain)) return { value: prevClose.max_pain, source: 'prev', label: `Prev Close ${fmtDate(prevClose.day)}` };
+  return null;
 }

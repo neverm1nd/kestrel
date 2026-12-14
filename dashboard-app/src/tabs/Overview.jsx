@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { formatINR, pnlClass } from '../format.js';
 import { biasOf, regimeTag } from './DayTrend.jsx';
+import MarketView from '../components/MarketView.jsx';
 import { ivRv, spotVsMaxPain, pctText } from '../levels.js';
 import { grouped, signed } from '../numfmt.js';
 
@@ -198,6 +199,7 @@ export default function Overview({ onNavigate }) {
 
   return (
     <div className="overview">
+      <MarketView canTrade={risk?.can_trade ?? null} />
       {/* 1. Top strip: four cards */}
       <div className="metric-grid">
         <section className="metric">

@@ -118,7 +118,7 @@ function Shell() {
       <ConnectionBanner />
       <Topbar />
       <div className="shell">
-        <Sidebar activeGroupId={group.id} onGroup={setGroup} onTab={setTab} />
+        <Sidebar activeGroupId={group.id} activeTabId={activeTab} onGroup={setGroup} onTab={setTab} />
         <div className="main-col">
           <SubNav group={group} activeTab={activeTab} onTab={setTab} />
           <main className="content">

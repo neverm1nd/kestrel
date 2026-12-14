@@ -1,0 +1,45 @@
+import { useEffect, useState } from 'react';
+import { api } from '../api.js';
+import { plainEnglish } from '../narrative.js';
+import { Panel } from './ui.jsx';
+
+// "What this means today": the Day Trend read in plain English. Reads the saved Day Trend view and refreshes it
+// every 30 seconds, so the card follows the data as it changes.
+const REFRESH_MS = 30000;
+
+export default function MarketView({ canTrade = null }) {
+  const [view, setView] = useState(null);
+  const [err, setErr] = useState(null);
+
+  useEffect(() => {
+    let alive = true;
+    const load = () =>
+      api('/api/day-trend')
+        .then((d) => { if (alive && d?.view) { setView(d.view); setErr(null); } })
+        .catch((e) => { if (alive) setErr(e.message); });
+    load();
+    const id = setInterval(load, REFRESH_MS);
+    return () => { alive = false; clearInterval(id); };
+  }, []);
+
+  const title = 'What this means today';
+  if (!view) {
+    return (
+      <Panel title={title}>
+        <div className="muted">{err ? `Could not read the Day Trend view: ${err}` : 'Waiting for the Day Trend read...'}</div>
+      </Panel>
+    );
+  }
+  const n = plainEnglish(view, canTrade);
+  return (
+    <Panel title={title}>
+      <div className={`mv-headline ${n.tone}`}>{n.headline}</div>
+      {n.sections.map((s) => (
+        <div key={s.key} className="mv-section">
+          <div className="mv-title">{s.title}</div>
+          {s.lines.map((l, i) => <p key={i} className="mv-line">{l}</p>)}
+        </div>
+      ))}
+    </Panel>
+  );
+}

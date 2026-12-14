@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
-import { spotVsMaxPain, ivRv } from '../levels.js';
+import { spotVsMaxPain, ivRv, maxPainSource } from '../levels.js';
+import { LEAN, biasOf, regimeTag } from '../bias.js';
+import MarketView from '../components/MarketView.jsx';
 import { api } from '../api.js';
 import { Panel, Metric } from '../components/ui.jsx';
 import { isOutlier } from './OIScanner.jsx';
@@ -9,7 +11,6 @@ import { fmtDate } from '../dates.js';
 // The weights depend on India VIX (the regime). The bias is the weighted average
 // of the votes that have data, so a missing factor drops out and the rest re-weight.
 const REFRESH_MS = 60000;
-const LEAN = 0.25; // weighted average needed to call a lean either way
 const MOVE_PCT = 0.25; // a % move smaller than this counts as flat
 const PCR_HI = 1.1; // put/call OI ratio above this reads bullish (see Guide tab)
 const PCR_LO = 0.9;
@@ -54,25 +55,8 @@ const fmtPts = (x) => (isNum(x) ? x.toLocaleString('en-IN', { maximumFractionDig
 
 // The one max pain figure for the page, in the order the Volatility edge card uses: live chain, the straddle
 // snapshot, then Prev Close. Every max pain reading takes it from here so they cannot disagree.
-export function maxPainSource(live, straddle, prevClose) {
-  if (isNum(live?.max_pain)) return { value: live.max_pain, source: 'live', label: 'live chain' };
-  if (isNum(straddle?.max_pain)) return { value: straddle.max_pain, source: 'straddle', label: 'straddle snapshot' };
-  if (isNum(prevClose?.max_pain)) return { value: prevClose.max_pain, source: 'prev', label: `Prev Close ${fmtDate(prevClose.day)}` };
-  return null;
-}
 
-// Strategy regime from the bias score and IV minus RV (vol points). Gaps have no tag.
-const TAG_BAND = 0.25; // |bias| at or above this is a directional call (same as LEAN: no dead zone)
-const SPREAD_SELL = 1.5; // IV - RV must exceed this to sell premium with no bias
-export function regimeTag(score, spread) {
-  if (score === null || spread === null) return null;
-  const a = Math.abs(score);
-  if (a < LEAN && spread > SPREAD_SELL) return { label: 'SELL PREMIUM', note: 'Iron condor or strangle', tone: 'up' };
-  if (a >= LEAN && spread > 0) return { label: 'CREDIT SPREADS', note: 'Sell the side the bias is against', tone: 'up' };
-  if (a >= TAG_BAND && spread <= 0) return { label: 'DEBIT / DIRECTIONAL', note: 'Options are cheap, buy the bias', tone: 'down' };
-  if (a < LEAN && spread <= 0) return { label: 'NO-TRADE / CHOP', note: 'No edge from premium or direction', tone: 'down' };
-  return { label: 'NO CLEAR TAG', note: 'Between the rules', tone: 'neutral' };
-}
+export { regimeTag } from '../bias.js';
 const pctText = (x) => (isNum(x) ? (x > 0 ? '+' : '') + x.toFixed(2) + '%' : '--');
 const crText = (x) => (isNum(x) ? (x > 0 ? '+' : '') + Math.round(x).toLocaleString('en-IN') + ' cr' : '--');
 const signed = (x, digits = 0) => (isNum(x) ? (x > 0 ? '+' : '') + x.toFixed(digits) : '--');
@@ -108,20 +92,7 @@ export function factorShares(factors) {
 // Weighted average over the factors that have a reading. Missing factors (n/a, e.g. the option chain
 // before Kite login) drop out and the rest are re-normalised, so the score still calculates.
 // coverage is the share of the regime's weight that has data.
-export function biasOf(factors) {
-  const active = factors.filter((f) => f.weight > 0);
-  const used = active.filter((f) => f.vote !== null);
-  const totalW = active.reduce((s, f) => s + f.weight, 0);
-  if (used.length === 0) {
-    return { label: 'NO DATA', tone: 'dim', score: null, used: 0, coverage: 0 };
-  }
-  const wsum = used.reduce((s, f) => s + f.weight, 0);
-  const coverage = totalW ? Math.round((wsum / totalW) * 100) : 0;
-  const score = used.reduce((s, f) => s + f.weight * f.vote, 0) / wsum;
-  if (score >= LEAN) return { label: 'BULLISH LEAN', tone: 'up', score, used: used.length, coverage };
-  if (score <= -LEAN) return { label: 'BEARISH LEAN', tone: 'down', score, used: used.length, coverage };
-  return { label: 'MIXED / NEUTRAL', tone: 'neutral', score, used: used.length, coverage };
-}
+export { biasOf } from '../bias.js';
 
 // Live feeds get 5 seconds. A slow feed shows as missing data instead of holding up the whole screen.
 const LIVE_TIMEOUT_MS = 5000;
@@ -394,6 +365,7 @@ export default function DayTrend() {
 
   return (
     <div className="stack">
+      <MarketView />
       {catalyst?.high_event_risk && (
         <Panel title="Event risk">
           <div>

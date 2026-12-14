@@ -1,10 +1,11 @@
 import { useMemo, useState } from 'react';
-import { NAV_GROUPS } from '../tabs.js';
+import { NAV_GROUPS, PRIMARY_GROUPS, RESEARCH_GROUP } from '../tabs.js';
 
-// Left rail: the 7 groups only. The active group's screens appear in the
-// sub-navigation bar. The search box jumps straight to any screen.
-export default function Sidebar({ activeGroupId, onGroup, onTab }) {
+// Left rail: the six workflow groups in trading-day order, then a collapsible Research & Tools section.
+// The active group's screens appear in the sub-navigation bar. The search box jumps straight to any screen.
+export default function Sidebar({ activeGroupId, activeTabId, onGroup, onTab }) {
   const [query, setQuery] = useState('');
+  const [researchOpen, setResearchOpen] = useState(activeGroupId === RESEARCH_GROUP.id);
 
   const matches = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -47,20 +48,45 @@ export default function Sidebar({ activeGroupId, onGroup, onTab }) {
           ))}
         </div>
       ) : (
-        <div className="group-list">
-          {NAV_GROUPS.map((g) => (
+        <>
+          <div className="group-list">
+            {PRIMARY_GROUPS.map((g) => (
+              <button
+                type="button"
+                key={g.id}
+                className={`group-item ${g.id === activeGroupId ? 'active' : ''}`}
+                aria-current={g.id === activeGroupId ? 'page' : undefined}
+                onClick={() => onGroup(g.id)}
+              >
+                <span>{g.label}</span>
+                <span className="group-count">{g.tabs.length}</span>
+              </button>
+            ))}
+          </div>
+
+          <div className="research-block">
             <button
               type="button"
-              key={g.id}
-              className={`group-item ${g.id === activeGroupId ? 'active' : ''}`}
-              aria-current={g.id === activeGroupId ? 'page' : undefined}
-              onClick={() => onGroup(g.id)}
+              className="group-item research-toggle"
+              aria-expanded={researchOpen}
+              onClick={() => setResearchOpen((o) => !o)}
             >
-              <span>{g.label}</span>
-              <span className="group-count">{g.tabs.length}</span>
+              <span>{researchOpen ? '▾' : '▸'} {RESEARCH_GROUP.label}</span>
+              <span className="group-count">{RESEARCH_GROUP.tabs.length}</span>
             </button>
-          ))}
-        </div>
+            {researchOpen &&
+              RESEARCH_GROUP.tabs.map((t) => (
+                <button
+                  type="button"
+                  key={t.id}
+                  className={`find-item research-item ${t.id === activeTabId ? 'active' : ''}`}
+                  onClick={() => onTab(t.id)}
+                >
+                  <span className="find-tab">{t.label}</span>
+                </button>
+              ))}
+          </div>
+        </>
       )}
     </nav>
   );

@@ -698,7 +698,9 @@ class RiskManager:
         return row[0] if row else 0
 
     def _get_daily_trade_count(self) -> int:
-        today = datetime.now().strftime("%Y-%m-%d")
+        """Trades dated today by the IST trading calendar (not the server clock), so the count resets each morning."""
+        from zoneinfo import ZoneInfo
+        today = datetime.now(ZoneInfo("Asia/Kolkata")).strftime("%Y-%m-%d")
         conn = db_connect(DB_PATH)
         row = conn.execute(
             "SELECT COUNT(*) FROM trades WHERE trade_date = ? AND status NOT IN ('cancelled', 'planned')",

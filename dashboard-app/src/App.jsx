@@ -26,6 +26,7 @@ import Journal from './tabs/Journal.jsx';
 import Analytics from './tabs/Analytics.jsx';
 import Settings from './tabs/Settings.jsx';
 import Guide from './tabs/Guide.jsx';
+import TelegramLog from './tabs/TelegramLog.jsx';
 import SubNav from './components/SubNav.jsx';
 import { ALL_TABS, NAV_GROUPS } from './tabs.js';
 
@@ -52,6 +53,7 @@ const PORTED = {
   analytics: Analytics,
   settings: Settings,
   guide: Guide,
+  telegramlog: TelegramLog,
 };
 
 function ConnectionBanner() {

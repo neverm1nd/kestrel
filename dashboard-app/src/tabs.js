@@ -42,6 +42,7 @@ export const NAV_GROUPS = [
     tabs: [
       { id: 'settings', label: 'Risk & Kite' },
       { id: 'holidays', label: 'Market Calendar' },
+      { id: 'telegramlog', label: 'Telegram Log' },
     ],
   },
   {

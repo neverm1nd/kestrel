@@ -99,6 +99,14 @@ class Ingest(unittest.TestCase):
         manual = [{**o, "order_timestamp": o["order_timestamp"].replace(hour=o["order_timestamp"].hour + 2)} for o in self.trip]
         self.assertEqual(len(mj.ingest(FakeKite(kestrel + manual), self.journal, "2026-12-15", force=True)), 1)
 
+    def test_a_trade_keeps_its_own_day_when_synced_later(self):
+        # Dec 14 fills synced on Dec 15: the trade belongs to Dec 14 (it must not count toward Dec 15's trade limit)
+        ids = mj.ingest(FakeKite(self.trip), self.journal, "2026-12-15", force=True)
+        self.assertEqual(self.journal.get_trade(ids[0])["trade_date"], "2026-12-15")  # entries are Dec 15 here
+        old = [{**o, "order_timestamp": o["order_timestamp"].replace(day=14)} for o in self.trip]
+        ids = mj.ingest(FakeKite(old), self.journal, "2026-12-15", force=True)
+        self.assertEqual(self.journal.get_trade(ids[0])["trade_date"], "2026-12-14")
+
     def test_attaches_the_day_trend_snapshot_at_entry(self):
         from unittest import mock
         with mock.patch.object(mj.daytrend_store, "at", return_value='{"score": 0.4}'):

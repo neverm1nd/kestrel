@@ -148,7 +148,8 @@ def ingest(kite, journal, today: str, force: bool = False) -> list[str]:
         if journal.get_trade(t["key"]):
             continue
         entry = TradeEntry(
-            id=t["key"], trade_date=today, underlying=t["underlying"], strategy=STRATEGY,
+            # The trade's own day (its first fill), not the day it was synced: a Dec 14 trade synced on Dec 15 is Dec 14.
+            id=t["key"], trade_date=(str(t["entry_ts"])[:10] or today), underlying=t["underlying"], strategy=STRATEGY,
             direction="neutral", status="exited", timestamp_entry=t["entry_ts"], timestamp_exit=t["exit_ts"],
             legs=t["legs"], pnl_gross=t["pnl_gross"], pnl_net=t["pnl_net"], brokerage=t["charges"],
             exit_reason="closed (manual)", notes=t["notes"],

@@ -18,6 +18,7 @@ import Expiries from './tabs/Expiries.jsx';
 import ExpiryTools from './tabs/ExpiryTools.jsx';
 import StrikeOdds from './tabs/StrikeOdds.jsx';
 import OIScanner from './tabs/OIScanner.jsx';
+import ChartScanner from './tabs/ChartScanner.jsx';
 import Levels from './tabs/Levels.jsx';
 import AIBacktest from './tabs/AIBacktest.jsx';
 import AskKestrel from './tabs/AskKestrel.jsx';
@@ -43,6 +44,7 @@ const PORTED = {
   pro: ExpiryTools,
   odds: StrikeOdds,
   oiscanner: OIScanner,
+  chart: ChartScanner,
   levels: Levels,
   ai: AIBacktest,
   ask: AskKestrel,

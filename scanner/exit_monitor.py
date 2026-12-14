@@ -36,7 +36,7 @@ NET_REFRESH_SEC = 30
 OPEN_MIN, CLOSE_MIN = 9 * 60 + 15, 15 * 60 + 30
 MAX_ATTEMPTS = 3
 INDEX_TOKEN = {"NIFTY": 256265, "BANKNIFTY": 260105, "SENSEX": 265}
-EXIT_ON_AUTO = ("hardstop", "lock", "gamma2")
+EXIT_ON_AUTO = ("hardstop", "lock", "gamma2", "tech_st15", "tech_vwap5")   # tech_*: scanner/chart_gate.py
 
 _lock = threading.Lock()
 _status: dict = {"running": False, "positions": [], "feed": None, "updated": None, "day_pnl": None}
@@ -95,6 +95,22 @@ def triggers(ev: dict) -> list[tuple[str, str]]:
     elif ev["gamma_tier"] == 1:
         out.append(("gamma1", f"gamma warning: {ev['gamma_why']}"))
     return out
+
+
+TECH_TTL_SEC = 60
+_tech: dict = {}   # underlying -> (epoch seconds, chart facts): one candle read a minute, not every 5-second pass
+
+
+def _technical(kite, under: str, direction, strategy, now) -> list:
+    """Chart exit alerts for an open directional position (scanner/chart_gate.py). Credit spreads get none."""
+    from scanner import chart_gate
+    if not under or strategy not in chart_gate.DIRECTIONAL_STRATEGIES or direction not in ("bullish", "bearish"):
+        return []
+    hit = _tech.get(under)
+    if hit is None or now.timestamp() - hit[0] >= TECH_TTL_SEC:
+        hit = (now.timestamp(), chart_gate.facts_for(kite, under, now))
+        _tech[under] = hit
+    return chart_gate.exit_flags(hit[1], direction)
 
 
 def plan_actions(keys: list[tuple[str, str]], alerted: set, auto_exit: bool) -> dict:
@@ -249,7 +265,8 @@ def tick_once(kite, om, stream, notify, now=None) -> dict:
             st["lock"] = ev["lock"]
             changed = True
             notify(f"{pid} {under}: trailing stop moved. MTM Rs {ev['mtm']:,.0f}, locked Rs {ev['lock']:,.0f}.", silent=True)
-        plan = plan_actions(triggers(ev), done, cfg["auto_execute_exits"])
+        tech = _technical(kite, under, p.get("direction"), p.get("strategy"), now)
+        plan = plan_actions(triggers(ev) + tech, done, cfg["auto_execute_exits"])
         for key, _ in plan["alert"]:
             _day["alerted"].add((pid, key))
         if plan["exit"]:

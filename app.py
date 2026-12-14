@@ -159,10 +159,18 @@ async def _post_market_loop() -> None:
     from scanner import trade_quality as tq
     from scanner.options_chain import now_ist
     last_day = None
+    last_manual = None
     while True:
         try:
             n = now_ist()
             mins = n.hour * 60 + n.minute
+            if last_manual != n.date() and tq.is_trading_day(n.date()) and 935 <= mins <= 950:
+                # 15:35 IST: record the day's closed manual trades from Kite (core/manual_journal.py).
+                from core import manual_journal
+                if kite_auth and kite_auth.is_authenticated:
+                    got = await asyncio.to_thread(manual_journal.sync_manual_trades, kite_auth.get_kite(), journal, n)
+                    logger.info(f"15:35 post-market: {len(got)} manual trade(s) journaled")
+                last_manual = n.date()
             if last_day != n.date() and tq.is_trading_day(n.date()) and 945 <= mins <= 960:
                 day = n.strftime("%Y-%m-%d")
                 fii = await asyncio.to_thread(fd.sync_all)
@@ -1673,6 +1681,21 @@ async def daytrend_latest():
     return {"latest": await asyncio.to_thread(dts.latest)}
 
 
+@app.post("/api/journal/sync-kite")
+async def journal_sync_kite():
+    """Close out Kestrel trades whose legs are gone from Kite, and record today's closed manual trades from the
+    Kite order book (core/manual_journal.py). Used by Sync all and the Journal's Sync Kite Trades button."""
+    from core import journal_sync, manual_journal
+    from scanner.options_chain import now_ist
+    if not (kite_auth and kite_auth.is_authenticated):
+        return {"error": "Kite is not connected.", "closed": 0, "manual": []}
+    kite = kite_auth.get_kite()
+    now = now_ist()
+    closed = await asyncio.to_thread(journal_sync.sync, kite, journal, now)
+    manual = await asyncio.to_thread(manual_journal.sync_manual_trades, kite, journal, now)
+    return {"closed": len(closed), "manual": manual}
+
+
 @app.get("/api/journal/attribution")
 async def journal_attribution():
     """Closed trades with a Day Trend snapshot, grouped by bias bucket and factor vote."""
@@ -1794,6 +1817,30 @@ async def market_chart_setup(symbols: str = "NIFTY,BANKNIFTY,SENSEX"):
         return {"error": "Kite is not connected.", "results": []}
     results = await asyncio.to_thread(ci.classify_many, kite, names, now_ist())
     return {"results": results}
+
+
+@app.get("/api/market/chart-scanner")
+async def market_chart_scanner(stocks: int = 7):
+    """Chart readings for NIFTY, BANKNIFTY and SENSEX plus the strongest OI-scanner stock buildups (long or short).
+    stocks caps how many stocks are added (the call reads at most 10 symbols in all)."""
+    from scanner import chart_indicators as ci
+    from scanner.options_chain import now_ist
+    kite = kite_auth.get_kite() if kite_auth and kite_auth.is_authenticated else None
+    if kite is None:
+        return {"error": "Kite is not connected.", "results": []}
+    names = list(ci.INDEXES)
+    if oi_scanner:
+        cap = max(0, min(stocks, ci.MAX_SYMBOLS - len(names)))
+        buildups = [r for r in oi_scanner.get_last_scan()
+                    if r.get("signal") in ("long_buildup", "short_buildup") and r.get("symbol")]
+        buildups.sort(key=lambda r: -float(r.get("signal_strength") or 0))
+        for r in buildups:
+            sym = str(r["symbol"]).upper()
+            if sym not in names and len(names) < len(ci.INDEXES) + cap:
+                names.append(sym)
+    now = now_ist()
+    results = await asyncio.to_thread(ci.classify_many, kite, names, now)
+    return {"as_of": now.isoformat(timespec="seconds"), "symbols": names, "results": results}
 
 
 @app.get("/api/exit-monitor")

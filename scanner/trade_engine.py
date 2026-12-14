@@ -309,6 +309,17 @@ INDEX_SYMBOLS = {"NIFTY": "NSE:NIFTY 50", "BANKNIFTY": "NSE:NIFTY BANK"}
 VIX_SYMBOL = "NSE:INDIA VIX"
 
 
+def _available_cash(kite) -> float | None:
+    """Kite's live cash available for trading (equity live_balance), or None if it cannot be read."""
+    try:
+        eq = (kite.margins() or {}).get("equity") or {}
+        v = (eq.get("available") or {}).get("live_balance")
+        return float(v) if v else None
+    except Exception as e:
+        logger.warning(f"Available cash not read: {e}")
+        return None
+
+
 def _india_vix(kite) -> float | None:
     try:
         return next(iter(kite.quote([VIX_SYMBOL]).values()), {}).get("last_price")
@@ -545,6 +556,12 @@ def suggest(kite, order_mgr, risk, name: str, expiry: date, create: bool = False
     if "error" in chain:
         return {"verdict": "NO_TRADE", "reason": chain["error"]}
     if expiry_mode:
+        from scanner import chart_gate
+        chart = chart_gate.facts_for(kite, name, now_ist())
+        chop = chart_gate.chop_reason(chart)
+        if chop:
+            return {"verdict": "NO_TRADE", "reason": chop, "underlying": name, "expiry": expiry.isoformat(),
+                    "chart": chart}
         return _suggest_expiry(kite, order_mgr, risk, name, expiry, chain, create, order_style)
 
     spot = chain["spot"]
@@ -596,6 +613,16 @@ def suggest(kite, order_mgr, risk, name: str, expiry: date, create: bool = False
     if result["verdict"] != "SUGGEST":
         return result
 
+    # Chart gate (scanner/chart_gate.py): DEBIT and DIRECTIONAL CREDIT need the 5- and 15-minute charts to agree
+    # with the side; no entry at all in low-IV chop.
+    from scanner import chart_gate
+    chart = chart_gate.facts_for(kite, name, now_ist())
+    result["chart"] = chart
+    block = chart_gate.tag_reason(tag, chart, result["side"]) or chart_gate.chop_reason(chart, ivp)
+    if block:
+        result["verdict"], result["reason"] = "NO_TRADE", block
+        return result
+
     if hasattr(risk, "max_risk_per_trade_inr"):
         max_risk = risk.max_risk_per_trade_inr()      # capital mode and drawdown scaling (core/risk_manager.py)
     else:
@@ -614,15 +641,27 @@ def suggest(kite, order_mgr, risk, name: str, expiry: date, create: bool = False
         records, note = dc.touch_records(name, spot, dte or 0, today)
         step = _step(chain["rows"])
         pick = dc.plan(spot, dc.expected_move(spot, iv, expiry, _now()), dc.touch_strike(records, result["side"])
-                       if records else None, result["side"], step)
+                       if records else None, result["side"], step,
+                       st_line=(result.get("chart") or {}).get("st15_line"))
         if "error" in pick:
             result["verdict"], result["reason"] = "NO_TRADE", pick["error"]
             return result
         short_strike = pick["short_strike"]
         strategy = "directional_credit"
         result["strike_basis"] = {**pick, "touch_note": note}
-    spread = build_spread(kite, name, expiry, chain, max_risk, max_lots=1 if expiry_mode else 99,
-                          side=result["side"], short_strike=short_strike)
+    if tag == playbook.DEBIT and not expiry_mode:
+        # Debit spread (scanner/debit_spread.py): bull call or bear put, long leg near 0.575 delta, short leg near 0.275.
+        from scanner import debit_spread as ds
+        cash = _available_cash(kite)
+        if cash is None:
+            spread = {"error": "Kite's available cash could not be read, so the debit spread's cash cap cannot be checked."}
+        else:
+            spread = ds.build(kite, name, expiry, chain, max_risk, max_lots=99, side=result["side"], now=now_ist(),
+                              available_margin=cash)
+        strategy = "debit_spread"
+    else:
+        spread = build_spread(kite, name, expiry, chain, max_risk, max_lots=1 if expiry_mode else 99,
+                              side=result["side"], short_strike=short_strike)
     if "error" in spread:
         result["verdict"] = "NO_TRADE"
         result["reason"] = spread["error"]

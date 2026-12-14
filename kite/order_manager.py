@@ -854,8 +854,8 @@ class OrderManager:
             # Default: 2× premium collected
             return net_credit * 2
 
-        elif strategy == "calendar_spread":
-            # Max risk = net debit
+        elif strategy in ("calendar_spread", "debit_spread"):
+            # Max risk = net debit paid (a long option's premium is at risk in full, the short leg reduces it)
             return total_buy_premium - total_sell_premium
 
         # Fallback: 2% of capital

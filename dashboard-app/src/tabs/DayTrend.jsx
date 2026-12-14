@@ -52,6 +52,15 @@ const voteLabel = (v) => (v === null ? 'n/a' : v > 0 ? 'Bullish' : v < 0 ? 'Bear
 const voteTone = (v) => (v === null ? 'dim' : v > 0 ? 'up' : v < 0 ? 'down' : 'neutral');
 const fmtPts = (x) => (isNum(x) ? x.toLocaleString('en-IN', { maximumFractionDigits: 0 }) : '--');
 
+// The one max pain figure for the page, in the order the Volatility edge card uses: live chain, the straddle
+// snapshot, then Prev Close. Every max pain reading takes it from here so they cannot disagree.
+export function maxPainSource(live, straddle, prevClose) {
+  if (isNum(live?.max_pain)) return { value: live.max_pain, source: 'live', label: 'live chain' };
+  if (isNum(straddle?.max_pain)) return { value: straddle.max_pain, source: 'straddle', label: 'straddle snapshot' };
+  if (isNum(prevClose?.max_pain)) return { value: prevClose.max_pain, source: 'prev', label: `Prev Close ${fmtDate(prevClose.day)}` };
+  return null;
+}
+
 // Strategy regime from the bias score and IV minus RV (vol points). Gaps have no tag.
 const TAG_BAND = 0.25; // |bias| at or above this is a directional call (same as LEAN: no dead zone)
 const SPREAD_SELL = 1.5; // IV - RV must exceed this to sell premium with no bias
@@ -213,6 +222,7 @@ export default function DayTrend() {
     // One chain reading for max pain, its spot and the walls, so this matches Dashboard and Proposals.
     const liveChain = ctx?.live || null;
     const mpPct = spotVsMaxPain(val(snap)?.nifty_spot, liveChain?.max_pain);
+    const mp = maxPainSource(liveChain, val(volEdge)?.straddle, ctx?.prev_close);
 
     // Only outliers count: a clear move in price and in OI, not a near-zero flip.
     const oiRows = rowsOf(val(oi));
@@ -283,8 +293,8 @@ export default function DayTrend() {
         name: 'Spot vs max pain (NIFTY)',
         reading: isNum(mpPct)
           ? pctText(mpPct) + ' from max pain (chain ' + (liveChain?.ts?.slice(11, 16) || 'stored') + ')'
-          : isNum(ctx?.prev_close?.max_pain)
-            ? `Prev Close max pain ${Math.round(ctx.prev_close.max_pain).toLocaleString('en-IN')} (no live spot check)`
+          : mp
+            ? `Max pain ${fmtPts(mp.value)} · ${mp.label} · no live spot check`
             : 'no option chain',
         // Spot above max pain leans down into expiry, per the Guide tab.
         vote: isNum(mpPct) ? band(-mpPct, MAX_PAIN_PCT) : null,
@@ -380,6 +390,7 @@ export default function DayTrend() {
   const spread = ivRv(vol?.iv, vol?.rv30).spread;
   const tag = regimeTag(score, spread);
   const st = vol?.straddle;
+  const mpCard = maxPainSource(live, st, prevClose);
 
   return (
     <div className="stack">
@@ -452,15 +463,13 @@ export default function DayTrend() {
           />
           <Metric
             label="Max pain"
-            value={
-              isNum(live?.max_pain) ? fmtPts(live.max_pain) : isNum(st?.max_pain) ? fmtPts(st.max_pain) : isNum(prevClose?.max_pain) ? fmtPts(prevClose.max_pain) : '--'
-            }
+            value={mpCard ? fmtPts(mpCard.value) : '--'}
             sub={
-              isNum(live?.max_pain)
+              mpCard?.source === 'live'
                 ? `chain ${live.ts?.slice(11, 16) || ''}`
-                : isNum(st?.max_pain)
+                : mpCard?.source === 'straddle'
                   ? st.max_pain_inside === undefined ? '' : st.max_pain_inside ? 'inside the range' : 'outside the range'
-                  : isNum(prevClose?.max_pain) ? `Prev Close ${fmtDate(prevClose.day)}` : ''
+                  : mpCard?.source === 'prev' ? `Prev Close ${fmtDate(prevClose.day)}` : ''
             }
           />
           <Metric

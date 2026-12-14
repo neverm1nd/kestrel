@@ -82,7 +82,18 @@ export function StoreProvider({ children }) {
       const d = await api('/api/fii-dii/sync', { method: 'POST' });
       const s = d.sync;
       const cashText = s.cash && s.cash.fetched.length ? `cash ${s.cash.fetched.join(', ')}` : 'cash: nothing new';
-      const summary = `${cashText} · F&O ${s.fo_fetched.length} day(s)`;
+      // Kite: close out Kestrel trades and record today's manual trades (core/manual_journal.py).
+      let journalText = '';
+      try {
+        const j = await api('/api/journal/sync-kite', { method: 'POST' });
+        journalText = j.error
+          ? ' · journal: ' + j.error
+          : ` · journal: ${j.manual.length} manual trade(s), ${j.closed} Kestrel trade(s) closed`;
+      } catch (e) {
+        journalText = ' · journal sync failed';
+        log('Journal sync: ' + e.message, 'warn');
+      }
+      const summary = `${cashText} · F&O ${s.fo_fetched.length} day(s)${journalText}`;
       log('Sync complete: ' + summary, s.errors.length ? 'warn' : 'success');
       s.errors.forEach((e) => log('Sync: ' + e, 'warn'));
       setSyncVersion((v) => v + 1);

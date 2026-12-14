@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api.js';
+import { useStore } from '../store.jsx';
 import { Panel, Btn, Badge, DataTable, Empty, Select, Metric, money, toneOf } from '../components/ui.jsx';
 import { formatINR, pnlClass } from '../format.js';
 import { fmtDate } from '../dates.js';
@@ -160,6 +161,9 @@ export default function Journal() {
   const [strategy, setStrategy] = useState('');
   const [status, setStatus] = useState('');
   const [trades, setTrades] = useState(null);
+  const [syncing, setSyncing] = useState(false);
+  const [syncMsg, setSyncMsg] = useState(null);
+  const { syncVersion } = useStore();
 
   const load = useCallback(async () => {
     let url = '/api/journal/trades?limit=50';
@@ -174,7 +178,22 @@ export default function Journal() {
 
   useEffect(() => {
     load();
-  }, [load]);
+  }, [load, syncVersion]);
+
+  // Closed Kite trades into the journal now: Kestrel trades that are flat, and today's manual trades.
+  async function syncKite() {
+    setSyncing(true);
+    setSyncMsg(null);
+    try {
+      const r = await api('/api/journal/sync-kite', { method: 'POST' });
+      setSyncMsg(r.error ? r.error : `${r.manual.length} manual trade(s) recorded, ${r.closed} Kestrel trade(s) closed.`);
+      await load();
+    } catch (e) {
+      setSyncMsg(`Sync failed: ${e.message}`);
+    } finally {
+      setSyncing(false);
+    }
+  }
 
   return (
     <div className="stack">
@@ -185,9 +204,11 @@ export default function Journal() {
             <Select value={strategy} onChange={setStrategy} options={STRATEGIES} className="input small-input" />
             <Select value={status} onChange={setStatus} options={STATUSES} className="input small-input" />
             <Btn small onClick={load}>Load</Btn>
+            <Btn small onClick={syncKite} disabled={syncing}>{syncing ? 'Syncing…' : 'Sync Kite Trades'}</Btn>
           </>
         }
       >
+        {syncMsg && <div className="muted" style={{ marginBottom: 8 }}>{syncMsg}</div>}
         <div className="scroll-box">
           {!trades ? (
             <div className="muted">Loading...</div>
@@ -198,6 +219,7 @@ export default function Journal() {
               columns={[
                 { key: 'trade_date', label: 'Date', render: (t) => fmtDate(t.trade_date) },
                 { key: 'underlying', label: 'Underlying', render: (t) => t.underlying || '--' },
+                { key: 'source', label: 'Source', render: (t) => (t.source === 'manual' ? <Badge tone="amber">Manual</Badge> : 'Kestrel') },
                 { key: 'strategy', label: 'Strategy', render: (t) => (t.strategy || '').replace(/_/g, ' ') },
                 { key: 'regime_at_entry', label: 'Regime', render: (t) => t.regime_at_entry || '--' },
                 { key: 'direction', label: 'Direction', render: (t) => t.direction || '--' },

@@ -42,12 +42,16 @@ def _round_out(x: float, step: float, side: str) -> float:
     return math.ceil(q) * step if side == "bear" else math.floor(q) * step
 
 
-def plan(spot: float, sd_points: float | None, touch: float | None, side: str, step: float) -> dict:
-    """Short strike for the spread. Basis is whichever level is further from spot."""
+def plan(spot: float, sd_points: float | None, touch: float | None, side: str, step: float,
+         st_line: float | None = None) -> dict:
+    """Short strike for the spread. Basis is whichever level is further from spot: the 1-SD expected move, the 15%
+    touch strike, or the 15m Supertrend line (when it lies on the short side of spot)."""
     sd_level = None
     if sd_points:
         sd_level = spot + sd_points if side == "bear" else spot - sd_points
-    candidates = [(lvl, basis) for lvl, basis in ((sd_level, "1-SD expected move"), (touch, "15% touch strike"))
+    st_ok = st_line is not None and ((st_line > spot) if side == "bear" else (st_line < spot))
+    candidates = [(lvl, basis) for lvl, basis in ((sd_level, "1-SD expected move"), (touch, "15% touch strike"),
+                                                  (st_line if st_ok else None, "15m Supertrend"))
                   if lvl is not None]
     if not candidates:
         return {"error": "No expected move or touch level for the directional credit spread"}

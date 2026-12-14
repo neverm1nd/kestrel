@@ -1,13 +1,19 @@
 """
-Journal the trades placed in Kite outside Kestrel (manual trades).
+Journal the trades placed in Kite outside Kestrel (manual trades), from the day's completed orders.
 
-A manual trade is a set of option contracts that was bought and sold today (the orders for that exact set of
-symbols) and is now flat in Kite's net positions. It is recorded once, tagged source "manual" and strategy
-"Unclassified / Manual", with its P&L from Kite and the estimated statutory charges (core/charges.py).
+Round trips are matched from the fills, not from Kite's day net:
+  - An order joins the open trade it shares a contract with, or that it follows within SAME_TRADE_WINDOW_SEC.
+    The legs of a multi-leg spread are placed seconds to minutes apart, so they land in one trade.
+  - A trade closes when every contract it holds nets to zero. Two round trips on the same contract, separated by a
+    flat position, are two trades.
+  - Trades still holding a position are not recorded.
+P&L is the sell value minus the buy value of the trade's fills. Charges come from core/charges.py.
 
-Not recorded: any contract Kestrel has traded (its own trades are recorded from their proposals); positions still
-open; orders that did not complete. Entry and exit are the first and last completed order for the set.
-Grouping is by the set of contracts, so two separate trades in the same contracts on one day are recorded as one.
+Each trade is recorded once, tagged source "manual" and strategy "Unclassified / Manual". Trades that touch a
+contract Kestrel has traded are skipped (Kestrel records those from its proposals).
+
+Limits: Kite's order book holds today's orders only, so a trade opened on an earlier day cannot be matched and
+is not recorded. Charges for exchanges outside the rate table (e.g. MCX) use the NFO rate and say so in the notes.
 """
 from __future__ import annotations
 
@@ -23,6 +29,9 @@ from core.models import TradeEntry
 
 logger = logging.getLogger(__name__)
 STRATEGY = "Unclassified / Manual"
+SAME_TRADE_WINDOW_SEC = 300
+INGEST_EVERY_SEC = 300          # the orders call is not free: the sync reads Kite at most every 5 minutes
+_last_run = [0.0]
 _UNDERLYING = re.compile(r"^([A-Z&]+)")
 
 
@@ -31,73 +40,77 @@ def underlying_of(symbol: str) -> str:
     return m.group(1) if m else str(symbol or "")
 
 
-BATCH_GAP_SEC = 60
-INGEST_EVERY_SEC = 300          # the orders call is not free: read Kite at most every 5 minutes
-_last_run = [0.0]
-
-
 def _ts(o: dict) -> str:
-    return str(o.get("order_timestamp") or "")   # kiteconnect returns a datetime; compare as text
+    return str(o.get("order_timestamp") or "")       # kiteconnect returns a datetime; compare as text
 
 
-def group_orders(orders: list[dict]) -> dict[frozenset, list[dict]]:
-    """Completed orders grouped into trades. Orders are cut into batches wherever the gap between them is over
-    BATCH_GAP_SEC (a multi-leg order is placed within seconds). Batches that touch the same set of contracts are one
-    trade, so the entry batch and the exit batch of the same contracts join up."""
-    done = [o for o in orders or [] if o.get("status") == "COMPLETE" and int(o.get("filled_quantity") or 0) > 0]
-    done.sort(key=_ts)
-    batches: list[list[dict]] = []
-    for o in done:
-        if batches and _seconds_apart(_ts(batches[-1][-1]), _ts(o)) <= BATCH_GAP_SEC:
-            batches[-1].append(o)
-        else:
-            batches.append([o])
-    groups: dict[frozenset, list[dict]] = {}
-    for b in batches:
-        groups.setdefault(frozenset(o["tradingsymbol"] for o in b), []).extend(b)
-    return groups
-
-
-def _seconds_apart(a, b) -> float:
+def _seconds_apart(a: str, b: str) -> float:
     try:
         return abs((datetime.fromisoformat(str(b)) - datetime.fromisoformat(str(a))).total_seconds())
     except (TypeError, ValueError):
         return float("inf")
 
 
-def build_trade(symbols: frozenset, orders: list[dict], net: dict[str, dict]) -> dict | None:
-    """The journal row for one group, or None if it is not a closed, complete manual trade."""
-    rows = [net.get(s) for s in symbols]
-    if any(r is None or int(r.get("quantity") or 0) != 0 for r in rows):
-        return None                                        # still open (or not in the day's positions)
-    pnl = round(sum(float(r.get("pnl") or 0) for r in rows), 2)
-    buy_value = sum(float(r.get("buy_value") or 0) for r in rows)
-    sell_value = sum(float(r.get("sell_value") or 0) for r in rows)
-    n_orders = len(orders)
-    fees = chg.breakdown(buy_value, sell_value, n_orders, _exchange(orders))
+def _filled(orders: list[dict]) -> list[dict]:
+    done = [o for o in orders or []
+            if o.get("status") == "COMPLETE" and int(o.get("filled_quantity") or 0) > 0 and o.get("tradingsymbol")]
+    return sorted(done, key=_ts)
+
+
+def round_trips(orders: list[dict]) -> list[list[dict]]:
+    """The day's completed orders split into closed round trips, in time order (see the module notes)."""
+    trades: list[dict] = []
+    closed: list[list[dict]] = []
+    for o in _filled(orders):
+        sym, ts = o["tradingsymbol"], _ts(o)
+        qty = int(o["filled_quantity"]) * (1 if o.get("transaction_type") == "BUY" else -1)
+        target = next((t for t in trades
+                       if sym in t["net"] or _seconds_apart(t["last"], ts) <= SAME_TRADE_WINDOW_SEC), None)
+        if target is None:
+            target = {"orders": [], "net": {}, "last": ts}
+            trades.append(target)
+        target["orders"].append(o)
+        target["net"][sym] = target["net"].get(sym, 0) + qty
+        target["last"] = ts
+        if all(v == 0 for v in target["net"].values()):
+            closed.append(target["orders"])
+            trades.remove(target)
+    return closed
+
+
+def _value(o: dict) -> float:
+    return float(o.get("average_price") or 0) * int(o.get("filled_quantity") or 0)
+
+
+def build_trade(orders: list[dict]) -> dict:
+    """The journal row for one closed round trip: gross P&L from the fills, statutory charges, net P&L."""
+    buy_value = sum(_value(o) for o in orders if o.get("transaction_type") == "BUY")
+    sell_value = sum(_value(o) for o in orders if o.get("transaction_type") == "SELL")
+    gross = round(sell_value - buy_value, 2)
+    exchanges = {o.get("exchange", "NFO") for o in orders}
+    exchange = "BFO" if "BFO" in exchanges else "NFO"
+    fees = chg.breakdown(buy_value, sell_value, len(orders), exchange)
     times = sorted(_ts(o) for o in orders)
-    legs = [{"tradingsymbol": o["tradingsymbol"], "exchange": o.get("exchange", "NFO"),
-             "transaction_type": o["transaction_type"], "quantity": int(o.get("filled_quantity") or 0),
-             "average_price": float(o.get("average_price") or 0)} for o in orders]
+    symbols = sorted({o["tradingsymbol"] for o in orders})
+    notes = [f"Manual trade in Kite, not placed by Kestrel. {len(orders)} order(s)."]
+    unknown = sorted(e for e in exchanges if e not in chg.EXCHANGE_PCT)
+    if unknown:
+        notes.append(f"{', '.join(unknown)} charges use the NFO rate: check the contract note.")
     return {
-        "key": _key(symbols),
-        "underlying": underlying_of(sorted(symbols)[0]),
-        "pnl_gross": pnl,
+        "key": "man-" + hashlib.sha1(("|".join(symbols) + "@" + times[0]).encode()).hexdigest()[:10],
+        "underlying": underlying_of(symbols[0]),
+        "symbols": symbols,
+        "pnl_gross": gross,
         "charges": fees["total"],
-        "pnl_net": round(pnl - fees["total"], 2),
-        "entry_ts": times[0] if times else None,
-        "exit_ts": times[-1] if times else None,
-        "legs": legs,
-        "orders": n_orders,
+        "pnl_net": round(gross - fees["total"], 2),
+        "entry_ts": times[0],
+        "exit_ts": times[-1],
+        "legs": [{"tradingsymbol": o["tradingsymbol"], "exchange": o.get("exchange", "NFO"),
+                  "transaction_type": o["transaction_type"], "quantity": int(o["filled_quantity"]),
+                  "average_price": float(o.get("average_price") or 0)} for o in orders],
+        "orders": len(orders),
+        "notes": " ".join(notes),
     }
-
-
-def _exchange(orders: list[dict]) -> str:
-    return "BFO" if any(o.get("exchange") == "BFO" for o in orders) else "NFO"
-
-
-def _key(symbols) -> str:
-    return "man-" + hashlib.sha1("|".join(sorted(symbols)).encode()).hexdigest()[:10]
 
 
 def kestrel_symbols(journal) -> set[str]:
@@ -116,34 +129,36 @@ def kestrel_symbols(journal) -> set[str]:
 
 
 def ingest(kite, journal, kestrel_syms: set[str], today: str, force: bool = False) -> list[str]:
-    """Record today's closed manual trades. Returns the new trade ids. Never raises: a failed read records nothing.
-    Runs at most every INGEST_EVERY_SEC unless force is set."""
+    """Record today's closed manual trades. Returns the new trade keys. Never raises. Runs at most every
+    INGEST_EVERY_SEC unless force is set."""
     if not force and time.monotonic() - _last_run[0] < INGEST_EVERY_SEC:
         return []
     _last_run[0] = time.monotonic()
     try:
         orders = kite.orders() or []
-        net = {p["tradingsymbol"]: p for p in (kite.positions() or {}).get("net", []) or []}
     except Exception as e:
         logger.warning(f"Manual trades not read from Kite: {e}")
         return []
     recorded = []
-    for symbols, group in group_orders(orders).items():
-        if symbols & kestrel_syms:
-            continue                                       # Kestrel's trade, recorded from its proposal
-        trade = build_trade(symbols, group, net)
-        if trade is None or journal.get_trade(trade["key"]):
+    for group in round_trips(orders):
+        t = build_trade(group)
+        if set(t["symbols"]) & kestrel_syms or journal.get_trade(t["key"]):
             continue
         entry = TradeEntry(
-            id=trade["key"], trade_date=today, underlying=trade["underlying"], strategy=STRATEGY,
-            direction="neutral", status="exited", timestamp_entry=trade["entry_ts"] or "",
-            timestamp_exit=trade["exit_ts"] or "", legs=trade["legs"], pnl_gross=trade["pnl_gross"],
-            pnl_net=trade["pnl_net"], brokerage=trade["charges"], exit_reason="closed (manual)",
-            notes=f"Manual trade in Kite, not placed by Kestrel. {trade['orders']} order(s).",
+            id=t["key"], trade_date=today, underlying=t["underlying"], strategy=STRATEGY,
+            direction="neutral", status="exited", timestamp_entry=t["entry_ts"], timestamp_exit=t["exit_ts"],
+            legs=t["legs"], pnl_gross=t["pnl_gross"], pnl_net=t["pnl_net"], brokerage=t["charges"],
+            exit_reason="closed (manual)", notes=t["notes"],
         )
         journal.log_trade(entry)
-        journal.update_trade(trade["key"], source="manual", charges_inr=trade["charges"],
-                             exit_ts=trade["exit_ts"] or "")
-        recorded.append(trade["key"])
-        logger.info(f"Journal: manual trade {trade['key']} recorded, net {trade['pnl_net']:+,.0f}")
+        journal.update_trade(t["key"], source="manual", charges_inr=t["charges"], exit_ts=t["exit_ts"])
+        recorded.append(t["key"])
+        logger.info(f"Journal: manual trade {t['key']} recorded, net {t['pnl_net']:+,.0f}")
     return recorded
+
+
+def sync_manual_trades(kite, journal, now: datetime | None = None) -> list[str]:
+    """Record today's closed manual trades now, ignoring the sync throttle. Used by Sync all, the Journal button
+    and the 15:35 post-market run."""
+    now = now or datetime.now()
+    return ingest(kite, journal, kestrel_symbols(journal), now.date().isoformat(), force=True)

@@ -44,6 +44,7 @@ export const NAV_GROUPS = [
     label: 'Research',
     tabs: [
       { id: 'oiscanner', label: 'OI Scanner' },
+      { id: 'chart', label: 'Chart Scanner' },
       { id: 'levels', label: 'Levels' },
       { id: 'ai', label: 'AI Backtest' },
       { id: 'ask', label: 'Ask Kestrel' },

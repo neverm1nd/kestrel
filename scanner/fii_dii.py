@@ -459,7 +459,7 @@ def narrative(records: list[dict], fo: list[dict]) -> dict:
 
     sentences.append(f"5-day trend: {a['trend']['fii']}; {a['trend']['dii']}. "
                      f"Latest session: {_streak_phrase('FII', a['streak']['fii'])}; "
-                     f"{_streak_phrase('DII', a['streak']['dii']).lower()}.")
+                     f"{_streak_phrase('DII', a['streak']['dii'])}.")
 
     f = fo_analyse(fo)
     if f.get("days"):

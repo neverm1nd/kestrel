@@ -42,7 +42,7 @@ ADX_N = 14
 EMA_N = 20
 RSI_N = 14
 SLOPE_BARS = 6            # VWAP slope over the last 6 five-minute bars (30 minutes)
-ADX_TREND = 25.0
+ADX_TREND = 22.0             # same threshold as the debit gate in scanner/chart_gate.py
 ADX_RANGE = 20.0
 DEBIT_MIN_DTE = 2
 DIRECTIONAL_MAX_DTE = 1
@@ -99,6 +99,41 @@ def vwap_bands(bars: list[dict]) -> dict | None:
         "vwap_upper_2": round(vwap + 2 * sigma, 2), "vwap_lower_2": round(vwap - 2 * sigma, 2),
         "vwap_slope": round(slope, 4) if slope is not None else None,
     }
+
+
+def vwap_series(bars: list[dict]) -> list[float | None]:
+    """Running VWAP after each bar, carried through zero-volume bars. None until the first traded bar."""
+    vol_sum = pv = 0.0
+    last = None
+    out = []
+    for b in bars:
+        v = float(b.get("volume") or 0)
+        if v > 0:
+            vol_sum += v
+            pv += _tp(b) * v
+            last = pv / vol_sum
+        out.append(last)
+    return out
+
+
+def vwap_cross(bars5: list[dict], now: datetime) -> str | None:
+    """'DOWN' when the last completed 5-minute candle closed below VWAP after closing at or above it, 'UP' for the
+    reverse, else None. Only candles that have finished by now count: the forming candle is ignored."""
+    done = [i for i, b in enumerate(bars5)
+            if isinstance(b.get("date"), datetime) and b["date"] + timedelta(minutes=5) <= now]
+    if len(done) < 2:
+        return None
+    i0, i1 = done[-2], done[-1]
+    series = vwap_series(bars5)
+    v0, v1 = series[i0], series[i1]
+    if v0 is None or v1 is None:
+        return None
+    c0, c1 = float(bars5[i0]["close"]), float(bars5[i1]["close"])
+    if c0 >= v0 and c1 < v1:
+        return "DOWN"
+    if c0 <= v0 and c1 > v1:
+        return "UP"
+    return None
 
 
 def supertrend(bars: list[dict], period: int, mult: float) -> dict | None:
@@ -310,11 +345,11 @@ def _futures_token(kite, symbol: str, today: date) -> tuple[int | None, str | No
     return best[1].get("instrument_token"), best[1].get("tradingsymbol")
 
 
-def _days_to_expiry(kite, symbol: str, today: date) -> int | None:
+def _nearest_option_expiry(kite, symbol: str, today: date) -> date | None:
     exps = [_as_date(i.get("expiry")) for i in options_chain._instruments(kite)
             if i.get("name") == symbol and i.get("instrument_type") in ("CE", "PE")]
     future = [e for e in exps if e is not None and e >= today]
-    return (min(future) - today).days if future else None
+    return min(future) if future else None
 
 
 def _iv_rv(symbol: str) -> float | None:
@@ -354,6 +389,7 @@ def snapshot(kite, symbol: str, now: datetime) -> dict:
     closes5 = [float(b["close"]) for b in bars5]
     aligned = bool(st15.get("trend") and st5.get("trend") and st15["trend"] == st5["trend"])
     orb_now = orb(bars15, ltp, now)
+    expiry = _nearest_option_expiry(kite, symbol, today)
     return {
         "symbol": symbol, "instrument": tsym, "as_of": now.isoformat(timespec="minutes"), "ltp": ltp,
         "vwap": bands.get("vwap"), "sigma": bands.get("sigma"),
@@ -366,7 +402,9 @@ def snapshot(kite, symbol: str, now: datetime) -> dict:
         "adx": dx.get("adx"), "di_plus": dx.get("di_plus"), "di_minus": dx.get("di_minus"),
         "ema20_15m": ema(closes15, EMA_N), "rsi14_5m": rsi(closes5, RSI_N),
         "orb_status": orb_now["status"], "orb_high": orb_now["high"], "orb_low": orb_now["low"],
-        "iv_rv": _iv_rv(symbol), "dte": _days_to_expiry(kite, symbol, today),
+        "cross5": vwap_cross(today5, now),
+        "iv_rv": _iv_rv(symbol), "expiry": expiry.isoformat() if expiry else None,
+        "dte": (expiry - today).days if expiry else None,
     }
 
 

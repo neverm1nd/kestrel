@@ -20,6 +20,13 @@ echo "== Packages"
 apt-get update -q
 DEBIAN_FRONTEND=noninteractive apt-get install -y -q python3 python3-venv python3-pip curl ufw tar git
 
+echo "== Node.js LTS (builds the dashboard on every deploy)"
+if ! command -v npm >/dev/null; then
+  curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -q nodejs
+fi
+node --version && npm --version
+
 echo "== Swap (extra memory headroom for the pandas models)"
 if ! swapon --show | grep -q /swapfile; then
   fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile >/dev/null && swapon /swapfile

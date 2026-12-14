@@ -282,7 +282,7 @@ class TradeJournal:
             "lesson_learned", "execution_score", "notes", "holding_period_days",
             "brokerage", "margin_used",
             "charges_inr", "entry_slippage_inr", "exit_slippage_inr", "dte_at_entry",
-            "proposal_entry_price", "iv_rv_at_entry", "source",
+            "proposal_entry_price", "iv_rv_at_entry", "source", "daytrend_snapshot",
         }
         updates = {k: v for k, v in fields.items() if k in allowed}
         if not updates:

@@ -10,6 +10,10 @@ Definitions:
 """
 from __future__ import annotations
 
+import logging
+
+logger = logging.getLogger(__name__)
+
 from scanner.position_risk import day_pnl
 
 
@@ -70,6 +74,25 @@ def build(margins: dict, positions: dict, orders: list) -> dict:
         "orders_complete": sum(1 for r in rows if r["status"] == "COMPLETE"),
         "orders_rejected": sum(1 for r in rows if r["status"] == "REJECTED"),
     }
+
+
+def spread_margin(kite, legs: list[dict], fallback: float) -> tuple[float, str]:
+    """(required margin, source). The hedged SPAN + exposure margin Kite reports for the legs as one basket,
+    with the existing positions taken into account. Falls back to the spread's max loss if that call fails."""
+    basket = [{"exchange": l["exchange"], "tradingsymbol": l["tradingsymbol"],
+               "transaction_type": l["transaction_type"], "variety": "regular",
+               "product": l.get("product", "MIS"), "order_type": l.get("order_type", "LIMIT"),
+               "quantity": int(l["quantity"]), "price": float(l.get("price") or 0), "trigger_price": 0}
+              for l in legs]
+    try:
+        res = kite.basket_order_margins(basket, consider_positions=True) or {}
+        total = (res.get("final") or {}).get("total") or (res.get("initial") or {}).get("total")
+        if total and float(total) > 0:
+            return float(total), "basket_order_margins"
+        raise ValueError("no margin total in the response")
+    except Exception as e:
+        logger.warning(f"Basket margin not read, using the spread's max loss: {e}")
+        return float(fallback), "max loss (basket margin unavailable)"
 
 
 MARGIN_BUFFER = 1.15      # a proposal needs available cash of at least 1.15x the margin its spread requires

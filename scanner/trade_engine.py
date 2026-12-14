@@ -331,7 +331,16 @@ MIN_NET_PROFIT = 2500.0                 # net profit after charges >= Rs 2,500
 MIN_NET_RR = {"credit": 0.45, "debit": 1.40}
 
 
-def profit_gate(strategy: str, max_profit: float, max_loss: float, fees: float) -> dict:
+MIN_NET_PROFIT_PCT_OF_CAPITAL = 0.0005   # the floor grows with the account: 0.05% of allocated capital
+
+
+def min_net_profit(capital: float) -> float:
+    """The net-profit floor: Rs 2,500, or 0.05% of allocated capital when that is more (Rs 2,985 at Rs 59.7 lakh)."""
+    return max(MIN_NET_PROFIT, (capital or 0.0) * MIN_NET_PROFIT_PCT_OF_CAPITAL)
+
+
+def profit_gate(strategy: str, max_profit: float, max_loss: float, fees: float,
+                min_net: float = MIN_NET_PROFIT) -> dict:
     """Economics of one spread after fees, and the reason it is refused (None when it passes)."""
     kind = "debit" if strategy == "debit_spread" else "credit"
     net = max_profit - fees
@@ -340,8 +349,8 @@ def profit_gate(strategy: str, max_profit: float, max_loss: float, fees: float) 
     reason = None
     if max_profit < FEE_MULTIPLE * fees:
         reason = f"Gross target Rs {max_profit:,.0f} is under {FEE_MULTIPLE:.0f}x the Rs {fees:,.0f} round-trip charges"
-    elif net < MIN_NET_PROFIT:
-        reason = f"Net profit after charges Rs {net:,.0f} is under Rs {MIN_NET_PROFIT:,.0f}"
+    elif net < min_net:
+        reason = f"Net profit after charges Rs {net:,.0f} is under Rs {min_net:,.0f}"
     elif net_rr < MIN_NET_RR[kind]:
         reason = f"Net reward-to-risk {net_rr:.2f} is under {MIN_NET_RR[kind]:.2f} for a {kind} spread"
     return {"gross_target": round(max_profit, 0), "est_fees": round(fees, 0), "net_max_profit": round(net, 0),
@@ -718,12 +727,16 @@ def suggest(kite, order_mgr, risk, name: str, expiry: date, create: bool = False
         return result
     # Profit gate after fees, then the margin buffer, before anything is proposed or sent to Telegram.
     fees = round_trip_fees(spread["legs"], _exchange_for(name))
-    econ = profit_gate(strategy, spread.get("max_profit_inr", spread.get("max_profit", 0)), spread["max_loss_inr"], fees)
+    capital = risk.effective_capital() if hasattr(risk, "effective_capital") else 0.0
+    econ = profit_gate(strategy, spread.get("max_profit_inr", spread.get("max_profit", 0)), spread["max_loss_inr"], fees,
+                       min_net=min_net_profit(capital))
     result["economics"] = econ
     if econ["reason"]:
         result["verdict"], result["reason"] = "NO_TRADE", econ["reason"]
         return result
-    ok, msg = kf.margin_ok(_available_cash(kite), spread["max_loss_inr"])
+    required, margin_src = kf.spread_margin(kite, spread["legs"], spread["max_loss_inr"])
+    result["margin"] = {"required": round(required, 0), "source": margin_src}
+    ok, msg = kf.margin_ok(_available_cash(kite), required)
     if not ok:
         result["verdict"], result["reason"] = "NO_TRADE", msg
         return result

@@ -81,7 +81,7 @@ class Ingest(unittest.TestCase):
         os.unlink(self.tmp.name)
 
     def test_manual_trade_recorded_tagged_and_unclassified(self):
-        ids = mj.ingest(FakeKite(self.trip), self.journal, set(), "2026-12-15", force=True)
+        ids = mj.ingest(FakeKite(self.trip), self.journal, "2026-12-15", force=True)
         self.assertEqual(len(ids), 1)
         row = self.journal.get_trade(ids[0])
         self.assertEqual(row["source"], "manual")
@@ -89,18 +89,31 @@ class Ingest(unittest.TestCase):
         self.assertEqual(row["status"], "exited")
         self.assertAlmostEqual(row["pnl_gross"], 1500.0)
 
-    def test_kestrel_trade_is_skipped(self):
-        self.assertEqual(mj.ingest(FakeKite(self.trip), self.journal, {"A"}, "2026-12-15", force=True), [])
+    def test_kestrel_tagged_orders_are_skipped(self):
+        tagged = [{**o, "tag": "STS-abc"} for o in self.trip]
+        self.assertEqual(mj.ingest(FakeKite(tagged), self.journal, "2026-12-15", force=True), [])
+
+    def test_same_contract_traded_by_hand_is_still_recorded(self):
+        # A Kestrel trade on NIFTY does not hide a manual NIFTY trade: only the order's tag decides.
+        kestrel = [{**o, "tag": "STS-abc"} for o in self.trip]
+        manual = [{**o, "order_timestamp": o["order_timestamp"].replace(hour=o["order_timestamp"].hour + 2)} for o in self.trip]
+        self.assertEqual(len(mj.ingest(FakeKite(kestrel + manual), self.journal, "2026-12-15", force=True)), 1)
+
+    def test_attaches_the_day_trend_snapshot_at_entry(self):
+        from unittest import mock
+        with mock.patch.object(mj.daytrend_store, "at", return_value='{"score": 0.4}'):
+            ids = mj.ingest(FakeKite(self.trip), self.journal, "2026-12-15", force=True)
+        self.assertEqual(self.journal.get_trade(ids[0])["daytrend_snapshot"], '{"score": 0.4}')
 
     def test_same_trade_is_not_recorded_twice(self):
-        self.assertEqual(len(mj.ingest(FakeKite(self.trip), self.journal, set(), "2026-12-15", force=True)), 1)
-        self.assertEqual(mj.ingest(FakeKite(self.trip), self.journal, set(), "2026-12-15", force=True), [])
+        self.assertEqual(len(mj.ingest(FakeKite(self.trip), self.journal, "2026-12-15", force=True)), 1)
+        self.assertEqual(mj.ingest(FakeKite(self.trip), self.journal, "2026-12-15", force=True), [])
 
     def test_read_failure_records_nothing(self):
         class Broken:
             def orders(self):
                 raise RuntimeError("Kite down")
-        self.assertEqual(mj.ingest(Broken(), self.journal, set(), "2026-12-15", force=True), [])
+        self.assertEqual(mj.ingest(Broken(), self.journal, "2026-12-15", force=True), [])
 
     def test_throttle_skips_kite_within_the_interval(self):
         called = []
@@ -110,7 +123,7 @@ class Ingest(unittest.TestCase):
                 called.append(1)
                 return []
         mj._last_run[0] = 1e12                  # a run just now
-        mj.ingest(Spy([]), self.journal, set(), "2026-12-15")
+        mj.ingest(Spy([]), self.journal, "2026-12-15")
         self.assertEqual(called, [])
         mj._last_run[0] = 0.0
 

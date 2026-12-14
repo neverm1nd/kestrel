@@ -103,6 +103,7 @@ def sync(kite, journal, now: datetime | None = None) -> list[dict]:
         net_rows = (kite.positions() or {}).get("net", []) or []
     except Exception as e:
         logger.warning(f"Journal sync: positions unavailable: {e}")
+        _ingest_manual(kite, journal, now)
         return []
     net = {p["tradingsymbol"]: p for p in net_rows}
     conn = journal._conn()
@@ -144,9 +145,13 @@ def sync(kite, journal, now: datetime | None = None) -> list[dict]:
                              notes=((d.get("notes") or "") + " | " + note).strip(" |"))
         closed.append({"id": tid, "pnl": net_pnl, "gross": pnl, "charges": costs["charges"], "known": known})
         logger.info(f"Journal: trade {tid} closed, P&L {pnl:+,.0f}{'' if known else ' (unknown)'}")
+    _ingest_manual(kite, journal, now)
+    return closed
+
+
+def _ingest_manual(kite, journal, now: datetime) -> None:
     try:
         from core import manual_journal
-        manual_journal.ingest(kite, journal, manual_journal.kestrel_symbols(journal), now.date().isoformat())
+        manual_journal.ingest(kite, journal, now.date().isoformat())
     except Exception as e:
         logger.warning(f"Manual trades not journaled: {e}")
-    return closed

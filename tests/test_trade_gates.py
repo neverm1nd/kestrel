@@ -1,7 +1,7 @@
 """Profit gate net of fees, round-trip fees, the margin buffer, and conviction-tiered risk."""
 import unittest
 
-from core import charges, kite_funds
+from core import charges, kite_funds, kite_funds as kf
 from scanner import risk_scaling as rs
 from scanner import trade_engine as te
 
@@ -114,6 +114,71 @@ class MarginBuffer(unittest.TestCase):
 
     def test_exactly_115x_passes(self):
         self.assertEqual(kite_funds.margin_ok(5750, 5000), (True, ""))
+
+
+class BasketMargin(unittest.TestCase):
+    LEGS = [{"exchange": "NFO", "tradingsymbol": "NIFTY1", "transaction_type": "BUY", "quantity": 75, "price": 50.0},
+            {"exchange": "NFO", "tradingsymbol": "NIFTY2", "transaction_type": "SELL", "quantity": 75, "price": 80.0}]
+
+    class Kite:
+        def __init__(self, resp=None, boom=False):
+            self.resp, self.boom, self.calls = resp, boom, []
+
+        def basket_order_margins(self, orders, consider_positions=True, **kw):
+            self.calls.append((orders, consider_positions))
+            if self.boom:
+                raise RuntimeError("no margin api")
+            return self.resp
+
+    def test_uses_the_hedged_final_total(self):
+        k = self.Kite({"initial": {"total": 90000}, "final": {"total": 42000}})
+        self.assertEqual(kf.spread_margin(k, self.LEGS, 7500), (42000.0, "basket_order_margins"))
+        self.assertTrue(k.calls[0][1])                      # consider_positions=True
+        self.assertEqual(k.calls[0][0][0]["quantity"], 75)
+
+    def test_falls_back_to_max_loss_when_the_call_fails(self):
+        value, source = kf.spread_margin(self.Kite(boom=True), self.LEGS, 7500)
+        self.assertEqual(value, 7500.0)
+        self.assertIn("unavailable", source)
+
+    def test_falls_back_when_the_response_has_no_total(self):
+        self.assertEqual(kf.spread_margin(self.Kite({}), self.LEGS, 7500)[0], 7500.0)
+
+
+class ProfitFloor(unittest.TestCase):
+    def test_floor_is_2500_on_a_small_account(self):
+        self.assertEqual(te.min_net_profit(1_000_000), 2500.0)
+
+    def test_floor_scales_with_the_59_7_lakh_account(self):
+        self.assertAlmostEqual(te.min_net_profit(5_970_000), 2985.0)
+
+    def test_gate_uses_the_scaled_floor(self):
+        g = te.profit_gate("credit_spread", max_profit=3200, max_loss=4000, fees=400, min_net=2985)  # net 2,800
+        self.assertIn("2,985", g["reason"])
+
+
+class JournalSyncWithoutPositions(unittest.TestCase):
+    def test_manual_trades_are_still_recorded_when_positions_fail(self):
+        import os, tempfile
+        from datetime import datetime
+        from core import journal_sync
+        from core.trade_journal import TradeJournal
+        from tests.test_manual_journal import FakeKite, order
+        from core import manual_journal as mj
+        tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False); tmp.close()
+        try:
+            journal = TradeJournal(tmp.name)
+            mj._last_run[0] = 0.0
+
+            class Kite(FakeKite):
+                def positions(self):
+                    raise RuntimeError("Kite down")
+            trip = [order("A", "BUY", 75, 100, "2026-12-15 10:00:00"), order("A", "SELL", 75, 120, "2026-12-15 13:00:00")]
+            closed = journal_sync.sync(Kite(trip), journal, datetime(2026, 12, 15, 15, 35))
+            self.assertEqual(closed, [])
+            self.assertEqual(len(journal.get_trades(limit=10)), 1)
+        finally:
+            os.unlink(tmp.name)
 
 
 if __name__ == "__main__":

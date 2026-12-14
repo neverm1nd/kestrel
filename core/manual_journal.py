@@ -25,6 +25,7 @@ import time
 from datetime import datetime
 
 from core import charges as chg
+from core import daytrend_store
 from core.models import TradeEntry
 
 logger = logging.getLogger(__name__)
@@ -128,9 +129,10 @@ def kestrel_symbols(journal) -> set[str]:
     return syms
 
 
-def ingest(kite, journal, kestrel_syms: set[str], today: str, force: bool = False) -> list[str]:
+def ingest(kite, journal, today: str, force: bool = False) -> list[str]:
     """Record today's closed manual trades. Returns the new trade keys. Never raises. Runs at most every
-    INGEST_EVERY_SEC unless force is set."""
+    INGEST_EVERY_SEC unless force is set. Orders Kestrel placed carry a tag (STS-..., exit tags) and are left to
+    the proposal sync. Untagged orders are manual, whatever contract they are on."""
     if not force and time.monotonic() - _last_run[0] < INGEST_EVERY_SEC:
         return []
     _last_run[0] = time.monotonic()
@@ -139,10 +141,11 @@ def ingest(kite, journal, kestrel_syms: set[str], today: str, force: bool = Fals
     except Exception as e:
         logger.warning(f"Manual trades not read from Kite: {e}")
         return []
+    manual = [o for o in orders if not (o.get("tag") or "")]
     recorded = []
-    for group in round_trips(orders):
+    for group in round_trips(manual):
         t = build_trade(group)
-        if set(t["symbols"]) & kestrel_syms or journal.get_trade(t["key"]):
+        if journal.get_trade(t["key"]):
             continue
         entry = TradeEntry(
             id=t["key"], trade_date=today, underlying=t["underlying"], strategy=STRATEGY,
@@ -151,7 +154,8 @@ def ingest(kite, journal, kestrel_syms: set[str], today: str, force: bool = Fals
             exit_reason="closed (manual)", notes=t["notes"],
         )
         journal.log_trade(entry)
-        journal.update_trade(t["key"], source="manual", charges_inr=t["charges"], exit_ts=t["exit_ts"])
+        journal.update_trade(t["key"], source="manual", charges_inr=t["charges"], exit_ts=t["exit_ts"],
+                             daytrend_snapshot=daytrend_store.at(t["entry_ts"]))
         recorded.append(t["key"])
         logger.info(f"Journal: manual trade {t['key']} recorded, net {t['pnl_net']:+,.0f}")
     return recorded
@@ -161,4 +165,4 @@ def sync_manual_trades(kite, journal, now: datetime | None = None) -> list[str]:
     """Record today's closed manual trades now, ignoring the sync throttle. Used by Sync all, the Journal button
     and the 15:35 post-market run."""
     now = now or datetime.now()
-    return ingest(kite, journal, kestrel_symbols(journal), now.date().isoformat(), force=True)
+    return ingest(kite, journal, now.date().isoformat(), force=True)

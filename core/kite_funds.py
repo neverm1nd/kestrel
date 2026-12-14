@@ -72,6 +72,20 @@ def build(margins: dict, positions: dict, orders: list) -> dict:
     }
 
 
+MARGIN_BUFFER = 1.15      # a proposal needs available cash of at least 1.15x the margin its spread requires
+
+
+def margin_ok(available: float | None, required: float, buffer: float = MARGIN_BUFFER) -> tuple[bool, str]:
+    """(ok, reason). Refused when cash cannot be read, or when it is under buffer x required."""
+    if available is None:
+        return False, "Kite's available margin could not be read, so the margin check cannot pass"
+    need = required * buffer
+    if available < need:
+        return False, (f"Available margin Rs {available:,.0f} is under {buffer:.2f}x the Rs {required:,.0f} "
+                       f"this spread needs (Rs {need:,.0f})")
+    return True, ""
+
+
 def fetch(kite) -> dict:
     """Reads Kite and builds the shared view."""
     return build(kite.margins() or {}, kite.positions() or {}, kite.orders() or [])

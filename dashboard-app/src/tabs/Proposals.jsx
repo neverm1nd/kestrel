@@ -253,6 +253,12 @@ export default function Proposals() {
     loadProposals();
   }, [loadProposals]);
 
+  // Run the rules check as soon as the tab opens, so the preview (and the auto-picked index) is already there.
+  useEffect(() => {
+    runCheck();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   async function runCheck() {
     setCheck({ loading: true });
     try {
@@ -351,6 +357,19 @@ export default function Proposals() {
                   <b>Verdict: {result.verdict}</b>
                   {result.reason && <> &middot; {result.reason}</>}
                 </div>
+                {result.economics && (
+                  <div className="trade-fields">
+                    <div><span className="muted">Est. fees:</span> {formatINR(result.economics.est_fees)}</div>
+                    <div><span className="muted">Net max profit:</span> {formatINR(result.economics.net_max_profit)}</div>
+                    <div><span className="muted">Net R:R:</span> {result.economics.net_rr}</div>
+                  </div>
+                )}
+                {result.conviction && (
+                  <div>
+                    <span className="muted">Conviction:</span> <b>{result.conviction.tier}</b> · risk {result.conviction.risk_pct.toFixed(2)}% of capital
+                    <span className="muted"> (bias {result.conviction.bias}, {result.conviction.dte} DTE, IV-RV {result.conviction.iv_rv}, {result.conviction.aligned_factors} factors)</span>
+                  </div>
+                )}
                 {result.trade && (
                   <div className="trade-fields">
                     {Object.entries(result.trade)
@@ -479,6 +498,20 @@ function ProposalCard({ p, onApprove, onReject, readOnly = false }) {
             {p.checklist_passed ? 'PASS' : 'FAIL'}
           </div>
         </div>
+        <div className="metric">
+          <div className="metric-label">Est. fees</div>
+          <div className="metric-value small">{formatINR(p.est_fees)}</div>
+        </div>
+        <div className="metric">
+          <div className="metric-label">Net max profit</div>
+          <div className="metric-value up small">{formatINR(p.net_max_profit)}</div>
+        </div>
+        {p.conviction_tier && (
+          <div className="metric">
+            <div className="metric-label">Conviction</div>
+            <div className="metric-value small">{p.conviction_tier} · {Number(p.risk_pct).toFixed(2)}%</div>
+          </div>
+        )}
       </div>
       {p.error && <div className="red-text small-text">{'⚠'} {p.error}</div>}
       {p.status === 'pending' && !readOnly && (

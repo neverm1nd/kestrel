@@ -178,8 +178,14 @@ def _proposal_text(p: dict, reason: str, ttl_min: int = PROPOSAL_TTL_SEC // 60, 
                      for l in p.get("legs", []))
     max_loss = p.get("max_risk_inr", p.get("max_risk", 0)) or 0
     warn = f"\n⚠ {p['error']}" if p.get("error") else ""
+    econ = ""
+    if p.get("est_fees"):
+        econ = (f"Est. fees ₹{p['est_fees']:,.0f} · Net max profit ₹{p.get('net_max_profit', 0):,.0f}\n")
+    tier = ""
+    if p.get("conviction_tier"):
+        tier = f"Conviction {p['conviction_tier']} · risk {p.get('risk_pct', 0):.2f}% of capital\n"
     return (f"NEW PROPOSAL {p['proposal_id']} · {p['underlying']} {p.get('expiry', '')}\n"
-            f"{legs}\nMax loss ₹{max_loss:,.0f}\n{reason}{warn}\n"
+            f"{legs}\nMax loss ₹{max_loss:,.0f}\n{econ}{tier}{reason}{warn}\n"
             f"Tap Approve within {ttl_min} minutes or it expires. "
             f"Spot must stay within {rules.spot_limit_pct(dte):.2f}% of its level now.")
 

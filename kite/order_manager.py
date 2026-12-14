@@ -111,6 +111,10 @@ class TradeProposal:
     # After execution
     journal_trade_id: str = ""
     error: str = ""
+    est_fees: float = 0.0
+    net_max_profit: float = 0.0
+    conviction_tier: str = ""
+    risk_pct: float = 0.0
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -204,6 +208,10 @@ class OrderManager:
         lot_size: int = 25,
         max_risk_inr: float | None = None,
         num_lots: int = 1,
+        est_fees: float = 0.0,
+        net_max_profit: float = 0.0,
+        conviction_tier: str = "",
+        risk_pct: float = 0.0,
     ) -> TradeProposal:
         """
         Create a trade proposal for user approval.
@@ -263,6 +271,7 @@ class OrderManager:
 
         proposal = TradeProposal(
             proposal_id=proposal_id,
+            est_fees=est_fees, net_max_profit=net_max_profit, conviction_tier=conviction_tier, risk_pct=risk_pct,
             timestamp=datetime.now().isoformat(),
             status=OrderStatus.PENDING,
             underlying=underlying,

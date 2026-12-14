@@ -112,3 +112,12 @@ def round_trip(symbol: str, legs: list[dict], entry: list[float], exit_: list[fl
             slip += half_spread(symbol, pout, slip_mult) * qty
     fees = charges(buy, sell, orders, exercised, exchange)
     return {"charges": round(fees, 2), "spread": round(slip, 2), "total": round(fees + slip, 2)}
+
+
+def round_trip_fees(legs: list[dict], exchange: str = "NFO") -> float:
+    """Statutory charges and brokerage for opening and then closing every leg at its quoted price (rupees).
+    legs: [{"transaction_type": "BUY"/"SELL", "quantity": units, "price": per unit}]. A round trip buys each
+    leg once and sells it once, so buy value and sell value are both the total premium turnover, with two orders
+    per leg."""
+    turnover = sum(float(l["price"]) * int(l["quantity"]) for l in legs)
+    return breakdown(turnover, turnover, 2 * len(legs), exchange)["total"]

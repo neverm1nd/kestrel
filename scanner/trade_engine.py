@@ -13,6 +13,11 @@ from __future__ import annotations
 
 import logging
 import math
+
+from core import sizing
+from core import kite_funds as kf
+from core.charges import round_trip_fees
+from scanner import risk_scaling as rs
 from datetime import date, datetime, timedelta
 
 from scanner import playbook
@@ -318,6 +323,45 @@ def _available_cash(kite) -> float | None:
     except Exception as e:
         logger.warning(f"Available cash not read: {e}")
         return None
+
+
+# Profit gate (net of fees): every candidate spread must clear these before a proposal is made.
+FEE_MULTIPLE = 4.0                      # gross target profit >= 4 x round-trip charges
+MIN_NET_PROFIT = 2500.0                 # net profit after charges >= Rs 2,500
+MIN_NET_RR = {"credit": 0.45, "debit": 1.40}
+
+
+def profit_gate(strategy: str, max_profit: float, max_loss: float, fees: float) -> dict:
+    """Economics of one spread after fees, and the reason it is refused (None when it passes)."""
+    kind = "debit" if strategy == "debit_spread" else "credit"
+    net = max_profit - fees
+    denom = max_loss + fees
+    net_rr = net / denom if denom > 0 else 0.0
+    reason = None
+    if max_profit < FEE_MULTIPLE * fees:
+        reason = f"Gross target Rs {max_profit:,.0f} is under {FEE_MULTIPLE:.0f}x the Rs {fees:,.0f} round-trip charges"
+    elif net < MIN_NET_PROFIT:
+        reason = f"Net profit after charges Rs {net:,.0f} is under Rs {MIN_NET_PROFIT:,.0f}"
+    elif net_rr < MIN_NET_RR[kind]:
+        reason = f"Net reward-to-risk {net_rr:.2f} is under {MIN_NET_RR[kind]:.2f} for a {kind} spread"
+    return {"gross_target": round(max_profit, 0), "est_fees": round(fees, 0), "net_max_profit": round(net, 0),
+            "net_rr": round(net_rr, 2), "reason": reason}
+
+
+def _exchange_for(name: str) -> str:
+    return "BFO" if name.upper() in ("SENSEX", "BANKEX") else "NFO"
+
+
+def _conviction_applies(risk) -> bool:
+    """Tiered sizing applies in live capital mode, outside the drawdown throttle."""
+    if not hasattr(risk, "effective_capital") or getattr(risk, "_risk", {}).get("capital_mode") != "live_kite_margin":
+        return False
+    base = float(risk._risk.get("base_risk_pct", rs.BASE_RISK_PCT))
+    return risk.current_risk_pct() >= base
+
+
+def _vwap_aligned(vwap_side: str | None, side: str) -> bool:
+    return (side == "bull" and vwap_side == "above VWAP") or (side == "bear" and vwap_side == "below VWAP")
 
 
 def _india_vix(kite) -> float | None:
@@ -627,10 +671,16 @@ def suggest(kite, order_mgr, risk, name: str, expiry: date, create: bool = False
         max_risk = risk.max_risk_per_trade_inr()      # capital mode and drawdown scaling (core/risk_manager.py)
     else:
         max_risk = getattr(risk, "_risk", {}).get("max_risk_per_trade_inr", DEFAULT_MAX_RISK_INR)
+    conviction = None
+    if not expiry_mode and _conviction_applies(risk):
+        conviction = rs.conviction_tier(data.get("bias"), dte, vol.get("iv_rv_spread"), result["passed"],
+                                        _vwap_aligned(data.get("vwap_side"), result["side"]))
+        max_risk = sizing.budget(risk.effective_capital(), conviction["risk_pct"])
+    result["conviction"] = conviction
     if expiry_mode:
         max_risk = EXPIRY_MAX_RISK_PER_LOT
-    elif dte in SHORT_DTE:
-        max_risk = max_risk * 0.5   # 1-2 DTE: half size
+    elif dte in SHORT_DTE and conviction is None:
+        max_risk = max_risk * 0.5   # 1-2 DTE: half size (the conviction tiers already set the size)
     strategy = "credit_spread"
     short_strike = None
     if tag == playbook.DIRECTIONAL_CREDIT and not expiry_mode:
@@ -657,7 +707,7 @@ def suggest(kite, order_mgr, risk, name: str, expiry: date, create: bool = False
             spread = {"error": "Kite's available cash could not be read, so the debit spread's cash cap cannot be checked."}
         else:
             spread = ds.build(kite, name, expiry, chain, max_risk, max_lots=99, side=result["side"], now=now_ist(),
-                              available_margin=cash)
+                              available_margin=cash / kf.MARGIN_BUFFER)   # the spread must leave the 1.15x buffer
         strategy = "debit_spread"
     else:
         spread = build_spread(kite, name, expiry, chain, max_risk, max_lots=1 if expiry_mode else 99,
@@ -665,6 +715,17 @@ def suggest(kite, order_mgr, risk, name: str, expiry: date, create: bool = False
     if "error" in spread:
         result["verdict"] = "NO_TRADE"
         result["reason"] = spread["error"]
+        return result
+    # Profit gate after fees, then the margin buffer, before anything is proposed or sent to Telegram.
+    fees = round_trip_fees(spread["legs"], _exchange_for(name))
+    econ = profit_gate(strategy, spread.get("max_profit_inr", spread.get("max_profit", 0)), spread["max_loss_inr"], fees)
+    result["economics"] = econ
+    if econ["reason"]:
+        result["verdict"], result["reason"] = "NO_TRADE", econ["reason"]
+        return result
+    ok, msg = kf.margin_ok(_available_cash(kite), spread["max_loss_inr"])
+    if not ok:
+        result["verdict"], result["reason"] = "NO_TRADE", msg
         return result
     result["trade"] = {k: v for k, v in spread.items() if k not in ("legs", "lot", "num_lots")}
     result["expiry_mode"] = expiry_mode
@@ -682,6 +743,8 @@ def suggest(kite, order_mgr, risk, name: str, expiry: date, create: bool = False
             spot=spot, vix=float(vix or 0.0), setup_reason=result["reason"],
             lot_size=spread["lot"], num_lots=spread["num_lots"],
             max_risk_inr=spread["max_loss_inr"],
+            est_fees=econ["est_fees"], net_max_profit=econ["net_max_profit"],
+            conviction_tier=(conviction or {}).get("tier", ""), risk_pct=(conviction or {}).get("risk_pct", 0.0),
         )
         result["proposal"] = proposal.to_dict()
     return result

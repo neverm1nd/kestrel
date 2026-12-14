@@ -447,10 +447,10 @@ class RiskManager:
         """
         issues = []
 
-        # Per-trade risk limit
-        max_risk_inr = self._risk["max_risk_per_trade_inr"]
-        max_risk_pct = self._risk["max_risk_per_trade_pct"]
-        risk_pct = (risk_inr / self._capital) * 100
+        # Per-trade risk limit: the same figures the engine sizes to (capital mode and drawdown scaling).
+        max_risk_inr = self.max_risk_per_trade_inr()
+        max_risk_pct = self.current_risk_pct()
+        risk_pct = (risk_inr / self.effective_capital()) * 100
 
         if risk_inr > max_risk_inr:
             issues.append(
@@ -541,11 +541,12 @@ class RiskManager:
             "detail": f"Strategy: {strategy}",
         })
 
-        # 3. Risk < 2%
-        risk_pct = (risk_inr / self._capital) * 100
+        # 3. Risk within the per-trade percentage (1% normally, 0.5% after a 2% monthly drawdown)
+        risk_pct = (risk_inr / self.effective_capital()) * 100
+        cur_pct = self.current_risk_pct()
         items.append({
-            "rule": "Risk per trade < 2% of capital",
-            "passed": risk_pct <= self._risk["max_risk_per_trade_pct"],
+            "rule": f"Risk per trade < {cur_pct:g}% of capital",
+            "passed": risk_pct <= cur_pct,
             "detail": f"Risk: {risk_pct:.1f}% (₹{risk_inr:,.0f})",
         })
 
@@ -612,10 +613,13 @@ class RiskManager:
         """
         Calculate how many lots to trade based on risk rules.
         """
-        max_risk = min(
-            self._risk["max_risk_per_trade_inr"],
-            self._capital * self._risk["max_risk_per_trade_pct"] / 100,
-        )
+        if self._risk.get("capital_mode") == "live_kite_margin":
+            max_risk = self.max_risk_per_trade_inr()
+        else:
+            max_risk = min(
+                self._risk["max_risk_per_trade_inr"],
+                self._capital * self._risk["max_risk_per_trade_pct"] / 100,
+            )
 
         # Regime-based size multiplier
         regime_mult = 1.0
@@ -739,17 +743,23 @@ class RiskManager:
         from scanner import risk_scaling as rs
         return rs.monthly_drawdown_pct(self._get_monthly_pnl(), self.effective_capital())
 
+    def current_risk_pct(self) -> float:
+        """Per-trade risk in percent of capital now: base, or scaled after a 2% monthly drawdown. In config
+        mode, the configured max_risk_per_trade_pct."""
+        if self._risk.get("capital_mode") != "live_kite_margin":
+            return float(self._risk["max_risk_per_trade_pct"])
+        from scanner import risk_scaling as rs
+        return rs.risk_pct(self.monthly_drawdown_pct(),
+                           base=float(self._risk.get("base_risk_pct", rs.BASE_RISK_PCT)),
+                           scaled=float(self._risk.get("scaled_risk_pct", rs.SCALED_RISK_PCT)),
+                           at=float(self._risk.get("drawdown_scale_at_pct", rs.DD_SCALE_AT)))
+
     def max_risk_per_trade_inr(self) -> float:
         """Max loss per new trade: base_risk_pct of capital, or scaled_risk_pct while the month is down more
         than drawdown_scale_at_pct. In config mode, the fixed INR cap."""
         if self._risk.get("capital_mode") != "live_kite_margin":
             return float(self._risk.get("max_risk_per_trade_inr", 10000))
-        from scanner import risk_scaling as rs
-        pct = rs.risk_pct(self.monthly_drawdown_pct(),
-                          base=float(self._risk.get("base_risk_pct", rs.BASE_RISK_PCT)),
-                          scaled=float(self._risk.get("scaled_risk_pct", rs.SCALED_RISK_PCT)),
-                          at=float(self._risk.get("drawdown_scale_at_pct", rs.DD_SCALE_AT)))
-        return self.effective_capital() * pct / 100
+        return self.effective_capital() * self.current_risk_pct() / 100
 
     def _streak_cfg(self) -> tuple[int, int]:
         cfg = self._risk.get("loss_streak_pause") or {}

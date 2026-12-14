@@ -339,7 +339,7 @@ export default function Proposals() {
             <div className="lookup-row">
               <label className="field">
                 <span className="field-label">Underlying</span>
-                <select className="input" value={underlying} onChange={(e) => setUnderlying(e.target.value)}>
+                <select className="input" style={{ minWidth: 210 }} value={underlying} onChange={(e) => setUnderlying(e.target.value)}>
                   <option value={AUTO}>Auto (Best Index)</option>
                   {UNDERLYINGS.map((u) => <option key={u} value={u}>{u}</option>)}
                 </select>

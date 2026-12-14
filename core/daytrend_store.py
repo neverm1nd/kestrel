@@ -66,6 +66,16 @@ def save_view(view: dict) -> dict:
     return {"ok": True, "last_updated": rec["last_updated"]}
 
 
+def saved_ivp() -> dict | None:
+    """The IV percentile on the last saved Day Trend view: {"ivp", "as_of"}, or None when there is none. The
+    rule check uses it before the market opens, when no live chain or history reading is there yet."""
+    rec = load_view() or {}
+    ivp = ((rec.get("view") or {}).get("vol") or {}).get("ivp")
+    if not isinstance(ivp, (int, float)):
+        return None
+    return {"ivp": float(ivp), "as_of": rec.get("last_updated")}
+
+
 def load_view() -> dict | None:
     """The last saved view with its last_updated time, or None before the first save."""
     try:

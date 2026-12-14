@@ -636,6 +636,13 @@ def suggest(kite, order_mgr, risk, name: str, expiry: date, create: bool = False
         vol = {}
     chain_ivp = (chain.get("iv_percentile") or {}).get("percentile")
     ivp = vol.get("ivp") if vol.get("ivp") is not None else chain_ivp
+    ivp_source = "live" if ivp is not None else None
+    if ivp is None:
+        # Pre-open: no live chain or IV history reading yet. Use the IV percentile on the last saved Day Trend view.
+        from core import daytrend_store as dts
+        saved = dts.saved_ivp()
+        if saved:
+            ivp, ivp_source = saved["ivp"], f"saved Day Trend {saved['as_of']}"
     live_vix = _india_vix(kite)
     vix = live_vix if live_vix and live_vix > 0 else vol.get("iv")
     dte = chain.get("days_left")
@@ -662,6 +669,7 @@ def suggest(kite, order_mgr, risk, name: str, expiry: date, create: bool = False
     result["inputs"] = data
     result["underlying"] = name
     result["expiry"] = expiry.isoformat()
+    result["ivp_source"] = ivp_source
 
     if result["verdict"] != "SUGGEST":
         return result

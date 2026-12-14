@@ -1782,6 +1782,20 @@ async def market_vwap(underlying: str = "NIFTY"):
     return await asyncio.to_thread(vw.for_underlying, kite, underlying, now_ist())
 
 
+@app.get("/api/market/chart-setup")
+async def market_chart_setup(symbols: str = "NIFTY,BANKNIFTY,SENSEX"):
+    """Trade setup per symbol from the 5- and 15-minute charts, with IV - RV and DTE (scanner/chart_indicators.py).
+    Up to 10 comma-separated symbols."""
+    from scanner import chart_indicators as ci
+    from scanner.options_chain import now_ist
+    names = [s.strip().upper() for s in symbols.split(",") if s.strip()]
+    kite = kite_auth.get_kite() if kite_auth and kite_auth.is_authenticated else None
+    if kite is None:
+        return {"error": "Kite is not connected.", "results": []}
+    results = await asyncio.to_thread(ci.classify_many, kite, names, now_ist())
+    return {"results": results}
+
+
 @app.get("/api/exit-monitor")
 async def exit_monitor_status():
     """Latest readings from the position monitor: per position MTM, net delta, gamma tier, profit lock."""

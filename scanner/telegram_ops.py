@@ -329,6 +329,22 @@ def _on_command(text: str) -> str | None:
     if text.startswith("/size"):
         from scanner import size_command
         return size_command.run(_kite(), text)
+    if text.split()[0] == "/setup":
+        from scanner import chart_indicators as ci
+        names = [s.strip().upper() for s in text.split()[1:]][:5] or list(ci.INDEXES)
+        kite = _kite()
+        if kite is None:
+            return "Kite is not connected. Log in on the dashboard first."
+
+        def run():
+            try:
+                msg = "\n\n".join(ci.format_text(r) for r in ci.classify_many(kite, names, now_ist()))
+            except Exception as e:
+                msg = f"Chart setup check failed: {e}"
+            if _bot:
+                _bot.send(msg)
+        threading.Thread(target=run, daemon=True).start()
+        return "Checking the 5- and 15-minute charts. The setups follow."
     if text in ("/start", "/help"):
         return ("Commands: /health (is Kestrel connected to Kite), /status (today's P&L and limit), /positions, "
                 "/picks (price ideas now and send picks), /trail (trailing stops), /forward (forward test of the picks), /review (this week's review), "
@@ -336,6 +352,7 @@ def _on_command(text: str) -> str | None:
                 "/hold SYMBOL (keep an NRML option through the square-off until expiry), /unhold, /holds, "
                 "Ideas: share an X post or chart screenshot here with your view; /idea SYMBOL VIEW to check your own view; "
                 "/ideas (recent), /ideas N, /ideas stats, /ideas cost, /ideas ask QUESTION. "
+                "/setup [SYMBOL ...] (5/15-minute chart setup and stop; default NIFTY BANKNIFTY SENSEX), "
                 "/stop (lock new entries for today), /test (sample proposal, no order), /help. Unlock on the dashboard.")
     if text == "/health":
         from scanner import connection_watch as cw

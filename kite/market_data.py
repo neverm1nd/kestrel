@@ -346,3 +346,9 @@ class MarketDataService:
     def get_lot_size(underlying: str) -> int:
         """Get lot size for an underlying."""
         return LOT_SIZES.get(underlying.upper(), 25)
+
+
+def get_candles(kite, token: int, start, end, interval: str) -> list[dict]:
+    """Historical OHLCV candles for one instrument. interval is a Kite interval: "5minute", "15minute", ...
+    Returns [] when Kite has no data. Retries transient failures; raises if they persist."""
+    return retry_call(kite.historical_data, token, start, end, interval) or []

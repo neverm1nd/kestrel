@@ -7,6 +7,7 @@ from datetime import datetime
 
 from core import manual_journal as mj
 from core.trade_journal import TradeJournal
+from core.models import TradeEntry
 
 
 def order(sym, side, qty, price, ts, status="COMPLETE", exchange="NFO"):
@@ -63,6 +64,39 @@ class Build(unittest.TestCase):
         t = mj.build_trade([order("GOLD", "BUY", 1, 100, "2026-12-15 10:00:00", exchange="MCX"),
                             order("GOLD", "SELL", 1, 110, "2026-12-15 11:00:00", exchange="MCX")])
         self.assertIn("NFO rate", t["notes"])
+
+    def test_mcx_gold_mini_pnl_is_multiplied_by_the_point_value(self):
+        # 1 lot of GOLDM bought at 100,000 and sold at 100,500 per 10 g: 500 points x Rs 10 per point = Rs 5,000
+        t = mj.build_trade([order("GOLDM25DECFUT", "BUY", 1, 100000, "2026-12-15 10:00:00", exchange="MCX"),
+                            order("GOLDM25DECFUT", "SELL", 1, 100500, "2026-12-15 11:00:00", exchange="MCX")])
+        self.assertEqual(t["pnl_gross"], 5000.0)
+        self.assertNotIn("not in the MCX", t["notes"])
+
+    def test_mcx_contract_outside_the_table_is_flagged_not_guessed(self):
+        t = mj.build_trade([order("ZZZ25DECFUT", "BUY", 1, 100, "2026-12-15 10:00:00", exchange="MCX"),
+                            order("ZZZ25DECFUT", "SELL", 1, 110, "2026-12-15 11:00:00", exchange="MCX")])
+        self.assertEqual(t["pnl_gross"], 10.0)
+        self.assertIn("not in the MCX", t["notes"])
+
+    def test_repair_recomputes_saved_mcx_rows(self):
+        import tempfile, os
+        from core.trade_journal import TradeJournal
+        tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False); tmp.close()
+        try:
+            journal = TradeJournal(tmp.name)
+            wrong = mj.build_trade([order("GOLDM25DECFUT", "BUY", 1, 100000, "2026-12-15 10:00:00", exchange="MCX"),
+                                    order("GOLDM25DECFUT", "SELL", 1, 100500, "2026-12-15 11:00:00", exchange="MCX")])
+            journal.log_trade(TradeEntry(id=wrong["key"], trade_date="2026-12-15", underlying="GOLDM", strategy=mj.STRATEGY,
+                direction="neutral", status="exited", timestamp_entry=wrong["entry_ts"], timestamp_exit=wrong["exit_ts"],
+                legs=[{"tradingsymbol": "GOLDM25DECFUT", "exchange": "MCX", "transaction_type": "BUY", "quantity": 1,
+                       "average_price": 100000.0},
+                      {"tradingsymbol": "GOLDM25DECFUT", "exchange": "MCX", "transaction_type": "SELL", "quantity": 1,
+                       "average_price": 100500.0}], pnl_gross=500.0, pnl_net=400.0))
+            journal.update_trade(wrong["key"], source="manual")
+            self.assertEqual(mj.repair_mcx(journal), 1)
+            self.assertEqual(journal.get_trade(wrong["key"])["pnl_gross"], 5000.0)
+        finally:
+            os.unlink(tmp.name)
 
     def test_key_is_stable_for_the_same_trade(self):
         g = [order("A", "BUY", 75, 100, "2026-12-15 10:00:00"), order("A", "SELL", 75, 120, "2026-12-15 13:00:00")]

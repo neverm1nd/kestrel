@@ -26,6 +26,7 @@ from datetime import datetime
 
 from core import charges as chg
 from core import daytrend_store
+from core.sizing import MCX_POINT_VALUE
 from core.models import TradeEntry
 
 logger = logging.getLogger(__name__)
@@ -79,14 +80,38 @@ def round_trips(orders: list[dict]) -> list[list[dict]]:
     return closed
 
 
-def _value(o: dict) -> float:
-    return float(o.get("average_price") or 0) * int(o.get("filled_quantity") or 0)
+def point_value(exchange: str, symbol: str) -> float | None:
+    """Rupees per 1-point move per lot. Kite reports MCX quantity in lots, so MCX turnover and P&L need this
+    multiplier. Other exchanges report quantity in units already: 1.0. None for an MCX contract not in the table."""
+    if exchange != "MCX":
+        return 1.0
+    value = MCX_POINT_VALUE.get(underlying_of(symbol).upper())
+    return float(value) if value else None
+
+
+def _totals(rows: list[dict]) -> tuple[float, float, list[str]]:
+    """(buy turnover, sell turnover, contracts with no point value) in rupees. rows: price, qty, side, exchange, symbol."""
+    buy = sell = 0.0
+    unknown: list[str] = []
+    for r in rows:
+        pv = point_value(r["exchange"], r["symbol"])
+        if pv is None:
+            unknown.append(r["symbol"])
+            pv = 1.0
+        v = r["price"] * r["qty"] * pv
+        if r["side"] == "BUY":
+            buy += v
+        else:
+            sell += v
+    return buy, sell, sorted(set(unknown))
 
 
 def build_trade(orders: list[dict]) -> dict:
     """The journal row for one closed round trip: gross P&L from the fills, statutory charges, net P&L."""
-    buy_value = sum(_value(o) for o in orders if o.get("transaction_type") == "BUY")
-    sell_value = sum(_value(o) for o in orders if o.get("transaction_type") == "SELL")
+    buy_value, sell_value, no_point = _totals([
+        {"price": float(o.get("average_price") or 0), "qty": int(o.get("filled_quantity") or 0),
+         "side": o.get("transaction_type"), "exchange": o.get("exchange", "NFO"), "symbol": o["tradingsymbol"]}
+        for o in orders])
     gross = round(sell_value - buy_value, 2)
     exchanges = {o.get("exchange", "NFO") for o in orders}
     exchange = "BFO" if "BFO" in exchanges else "NFO"
@@ -94,6 +119,8 @@ def build_trade(orders: list[dict]) -> dict:
     times = sorted(_ts(o) for o in orders)
     symbols = sorted({o["tradingsymbol"] for o in orders})
     notes = [f"Manual trade in Kite, not placed by Kestrel. {len(orders)} order(s)."]
+    if no_point:
+        notes.append(f"{', '.join(no_point)} is not in the MCX point-value table: P&L is per lot, check the contract note.")
     unknown = sorted(e for e in exchanges if e not in chg.EXCHANGE_PCT)
     if unknown:
         notes.append(f"{', '.join(unknown)} charges use the NFO rate: check the contract note.")
@@ -127,6 +154,30 @@ def kestrel_symbols(journal) -> set[str]:
     finally:
         conn.close()
     return syms
+
+
+def repair_mcx(journal) -> int:
+    """Recompute saved manual MCX trades from their legs (before the point value was applied, their P&L was per lot).
+    Returns the number of rows changed."""
+    changed = 0
+    conn = journal._conn()
+    try:
+        rows = conn.execute("SELECT id, legs FROM trades WHERE source = 'manual' AND legs LIKE '%MCX%'").fetchall()
+    finally:
+        conn.close()
+    for trade_id, legs_json in rows:
+        legs = json.loads(legs_json or "[]")
+        if not any(l.get("exchange") == "MCX" for l in legs):
+            continue
+        buy, sell, _ = _totals([{"price": float(l.get("average_price") or 0), "qty": int(l.get("quantity") or 0),
+                                 "side": l.get("transaction_type"), "exchange": l.get("exchange", "NFO"),
+                                 "symbol": l["tradingsymbol"]} for l in legs])
+        fees = chg.breakdown(buy, sell, len(legs), "NFO")["total"]
+        gross = round(sell - buy, 2)
+        journal.update_trade(trade_id, pnl_gross=gross, brokerage=fees, charges_inr=fees,
+                             pnl_net=round(gross - fees, 2))
+        changed += 1
+    return changed
 
 
 def ingest(kite, journal, today: str, force: bool = False) -> list[str]:

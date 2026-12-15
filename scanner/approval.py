@@ -16,13 +16,28 @@ logger = logging.getLogger(__name__)
 DEFAULT_TTL_SEC = 900
 
 
+def _has_listed_options(kite, underlying: str) -> bool:
+    """True for a stock whose options are listed on NFO/BFO (the names the option chain uses)."""
+    from scanner import options_chain as oc
+    try:
+        return any(r.get("name") == underlying and r.get("instrument_type") in ("CE", "PE")
+                   for r in oc._instruments(kite))
+    except Exception as e:
+        logger.warning(f"Option listing check failed for {underlying}: {e}")
+        return False
+
+
 def _spot_now(kite, underlying: str):
     """Live index spot for the guard, or None if it cannot be read."""
     # The full index table (NIFTY, BANKNIFTY, FINNIFTY, MIDCPNIFTY, NIFTYNXT50, SENSEX). A narrower table here
     # made the guard refuse every MIDCPNIFTY order as "cannot read the spot".
     from scanner.options_chain import SPOT_SYMBOLS
+    if kite is None:
+        return None
     pair = SPOT_SYMBOLS.get(underlying)
-    if kite is None or not pair:
+    if not pair and _has_listed_options(kite, underlying):
+        pair = ("NSE", underlying)          # a stock with listed options: its NSE price is the spot
+    if not pair:
         return None
     sym = f"{pair[0]}:{pair[1]}"
     try:

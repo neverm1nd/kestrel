@@ -1,5 +1,6 @@
 """The approval spot guard reads the spot for every index Kestrel trades, not only NIFTY and BANKNIFTY."""
 import unittest
+from unittest import mock
 
 from scanner import approval
 
@@ -31,6 +32,16 @@ class SpotNow(unittest.TestCase):
 
     def test_unknown_index_is_none(self):
         self.assertIsNone(approval._spot_now(FakeKite(1.0), "NOTANINDEX"))
+
+    def test_stock_with_listed_options_is_read_from_nse(self):
+        k = FakeKite(1837.9)
+        with mock.patch.object(approval, "_has_listed_options", return_value=True):
+            self.assertEqual(approval._spot_now(k, "ADANIPORTS"), 1837.9)
+        self.assertEqual(k.asked, ["NSE:ADANIPORTS"])
+
+    def test_stock_without_options_is_none(self):
+        with mock.patch.object(approval, "_has_listed_options", return_value=False):
+            self.assertIsNone(approval._spot_now(FakeKite(1.0), "NOTLISTED"))
 
 
 if __name__ == "__main__":

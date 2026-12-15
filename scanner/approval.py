@@ -18,10 +18,13 @@ DEFAULT_TTL_SEC = 900
 
 def _spot_now(kite, underlying: str):
     """Live index spot for the guard, or None if it cannot be read."""
-    from scanner.trade_engine import INDEX_SYMBOLS
-    sym = INDEX_SYMBOLS.get(underlying)
-    if kite is None or not sym:
+    # The full index table (NIFTY, BANKNIFTY, FINNIFTY, MIDCPNIFTY, NIFTYNXT50, SENSEX). A narrower table here
+    # made the guard refuse every MIDCPNIFTY order as "cannot read the spot".
+    from scanner.options_chain import SPOT_SYMBOLS
+    pair = SPOT_SYMBOLS.get(underlying)
+    if kite is None or not pair:
         return None
+    sym = f"{pair[0]}:{pair[1]}"
     try:
         return next(iter(kite.quote([sym]).values()), {}).get("last_price") or None
     except Exception as e:

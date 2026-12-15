@@ -26,7 +26,7 @@ import json
 import logging
 import math
 import threading
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 logger = logging.getLogger("scanner.trail_stop")
@@ -46,6 +46,13 @@ _hits: dict[str, int] = {}          # REST path: consecutive breach checks
 _hit_since: dict[str, float] = {}   # stream path: when the current breach began (epoch seconds)
 _held_at: dict[str, float] = {}     # stream path: last Kite net-position check per position
 CONFIRM_GAP_SEC = 60                # stream path: a breach must hold this long before the stop closes
+# Algorithm overhaul 4/4: the initial (-50%) stop is noisy on 5+ day spreads, so it needs longer confirmation.
+INITIAL_CONFIRM_SEC = 300           # stream path: the initial stop must hold for 5 minutes
+INITIAL_CONFIRMATIONS = 5           # REST path: five consecutive breach checks
+WIDE_QUOTE_PCT = 5.0                # a leg whose bid-ask is wider than this share of mid is not a reliable price
+INTRADAY_CHECK_SEC = 300            # how often the 15-minute candles are read for the intraday invalidation rule
+INTRADAY_START_MIN = 9 * 60 + 30
+_intraday_at: dict[str, float] = {}
 HELD_CHECK_SEC = 30
 
 
@@ -204,6 +211,47 @@ def invalidated(rec: dict, spot: float | None) -> str | None:
     return None
 
 
+def two_closes_beyond(candles: list[dict], rec: dict) -> str | None:
+    """Intraday invalidation: the last two completed 15-minute closes both beyond the "wrong if" level."""
+    if len(candles) < 2:
+        return None
+    last_two = [c["close"] for c in candles[-2:]]
+    if rec.get("invalid_below") and all(c < rec["invalid_below"] for c in last_two):
+        return f"two 15-minute closes below {rec['invalid_below']:,.2f}"
+    if rec.get("invalid_above") and all(c > rec["invalid_above"] for c in last_two):
+        return f"two 15-minute closes above {rec['invalid_above']:,.2f}"
+    return None
+
+
+def wide_quote(book: dict, limit_pct: float = WIDE_QUOTE_PCT) -> bool:
+    """True when any leg with both a bid and an ask has a spread wider than limit_pct of its mid."""
+    for row in book.values():
+        bid, ask = row.get("bid"), row.get("ask")
+        if bid and ask and ask >= bid:
+            mid = (bid + ask) / 2
+            if mid and (ask - bid) / mid * 100 > limit_pct:
+                return True
+    return False
+
+
+def _candles15(kite, key: str | None, now: datetime) -> list[dict]:
+    """Completed 15-minute candles of the underlying today, oldest first. Empty if they cannot be read."""
+    if not key:
+        return []
+    try:
+        token = (kite.ltp([key]) or {}).get(key, {}).get("instrument_token")
+        if not token:
+            return []
+        start = now.replace(hour=9, minute=15, second=0, microsecond=0)
+        n = now.replace(tzinfo=None)
+        rows = kite.historical_data(token, start.replace(tzinfo=None), n, "15minute") or []
+        # A candle starting at or before now minus 15 minutes has closed.
+        return [r for r in rows if r.get("date") and r["date"].replace(tzinfo=None) <= n - timedelta(minutes=15)]
+    except Exception as e:
+        logger.warning(f"15-minute candles not read for {key}: {e}")
+        return []
+
+
 def _spot(kite, key: str | None) -> float | None:
     if not key:
         return None
@@ -262,6 +310,16 @@ def tick(kite, order_mgr, notify, now: datetime | None = None, today: date | Non
                            f"which is what the idea said would prove it wrong. {res}")
                     events.append({"pid": pid, "event": "invalidated"})
                     continue
+            if (m >= INTRADAY_START_MIN and (rec.get("invalid_below") or rec.get("invalid_above"))
+                    and now.timestamp() - _intraday_at.get(pid, 0) >= INTRADAY_CHECK_SEC):
+                _intraday_at[pid] = now.timestamp()
+                why = two_closes_beyond(_candles15(kite, rec.get("spot_key"), now), rec)
+                if why:
+                    res = close_position(kite, order_mgr, rec, "thesis invalidated (intraday)")
+                    notify(f"INVALIDATED INTRADAY · {rec['symbol']} {rec['strategy']} ({pid}): {why}. "
+                           f"That is the idea's wrong-if level, so the spread was closed. {res}")
+                    events.append({"pid": pid, "event": "invalidated_intraday"})
+                    continue
             if feed is not None:
                 book = feed(rec["legs"])
                 if book is None:
@@ -287,12 +345,15 @@ def tick(kite, order_mgr, notify, now: datetime | None = None, today: date | Non
                     st[pid].update(peak=round(peak, 2), stop=round(stop, 2))
                     save(st)
             if pnl <= stop:
+                if wide_quote(book):
+                    continue             # a wide book is not a reliable price: neither a hit nor a reset
+                initial = stop < 0       # the -50% initial stop needs longer confirmation than the ladder stops
                 if feed is None:
                     _hits[pid] = _hits.get(pid, 0) + 1
-                    confirmed = _hits[pid] >= CONFIRMATIONS
+                    confirmed = _hits[pid] >= (INITIAL_CONFIRMATIONS if initial else CONFIRMATIONS)
                 else:
                     since = _hit_since.setdefault(pid, now.timestamp())
-                    confirmed = now.timestamp() - since >= CONFIRM_GAP_SEC
+                    confirmed = now.timestamp() - since >= (INITIAL_CONFIRM_SEC if initial else CONFIRM_GAP_SEC)
                 if confirmed:
                     _hits.pop(pid, None)
                     _hit_since.pop(pid, None)

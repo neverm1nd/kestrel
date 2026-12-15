@@ -78,18 +78,20 @@ class StreamTrail(unittest.TestCase):
     def run_at(self, sec):
         return ts.tick(mock.Mock(), object(), self.notes.append, self.at(sec), date(2026, 12, 15), feed=self.feed)
 
-    def test_no_close_until_the_breach_has_lasted_a_minute(self):
+    def test_no_close_until_the_initial_stop_breach_has_lasted_five_minutes(self):
         self.run_at(0)
-        self.run_at(30)
-        self.assertFalse(self.closes.called)
         self.run_at(60)
+        self.assertFalse(self.closes.called)          # one minute was enough before; the initial stop now needs five
+        self.run_at(299)
+        self.assertFalse(self.closes.called)
+        self.run_at(300)
         self.assertTrue(self.closes.called)
 
     def test_a_missing_tick_pauses_the_check_without_acting(self):
         self.run_at(0)
         ts.tick(mock.Mock(), object(), self.notes.append, self.at(30), date(2026, 12, 15), feed=lambda legs: None)
         self.assertFalse(self.closes.called)
-        self.run_at(60)
+        self.run_at(300)
         self.assertTrue(self.closes.called)
 
     def test_recovery_clears_the_breach_clock(self):

@@ -177,12 +177,14 @@ def fetch_global_futures() -> list[dict]:
 
 # ── News ─────────────────────────────────────────────────────────
 
+# Checked from the server: these return RSS with items. Removed: Reuters (public RSS retired, DNS fails),
+# MoneyControl (403 to automated clients), Economic Times (serves an HTML page at its RSS address, so it
+# never produced items without any error).
 NEWS_SOURCES = [
-    ("https://economictimes.indiatimes.com/markets/rss.cms", "Economic Times"),
-    ("https://www.moneycontrol.com/rss/marketreports.xml", "MoneyControl"),
     ("https://www.livemint.com/rss/markets", "LiveMint"),
     ("https://www.business-standard.com/rss/markets-106.rss", "Business Std"),
-    ("https://feeds.reuters.com/reuters/businessNews", "Reuters"),  # Reuters has retired public RSS; expect this to fail
+    ("https://feeds.feedburner.com/ndtvprofit-latest", "NDTV Profit"),
+    ("https://www.thehindubusinessline.com/markets/feeder/default.rss", "BusinessLine"),
 ]
 
 RELEVANT_PATTERNS = [re.compile(p, re.I) for p in [
@@ -324,17 +326,22 @@ def fetch_news() -> list[dict]:
 RBI_MPC_DATES = ["2026-04-07", "2026-06-05", "2026-08-06", "2026-10-07", "2026-12-04"]
 RELEVANT_COUNTRIES = {"USD", "INR", "EUR", "GBP", "JPY", "CNY"}
 
-_upcoming_cache: dict = {"data": None, "ts": 0.0}
+_upcoming_cache: dict = {"data": None, "ts": 0.0, "ttl": 3600}
+# The ForexFactory weekly file answers 429 (rate limit) at times. A failed fetch is retried after 5 minutes,
+# not kept for an hour. (ff_calendar_nextweek.json returns 404 from this server, so it is not requested.)
+CALENDAR_RETRY_SEC = 300
 
 
 def fetch_upcoming() -> list[dict]:
-    if _upcoming_cache["data"] is not None and time.time() - _upcoming_cache["ts"] < 3600:
+    if _upcoming_cache["data"] is not None and time.time() - _upcoming_cache["ts"] < _upcoming_cache["ttl"]:
         return _upcoming_cache["data"]
     events = []
-    for url in ("https://nfs.faireconomy.media/ff_calendar_thisweek.json",
-                "https://nfs.faireconomy.media/ff_calendar_nextweek.json"):
+    fetched_ok = False
+    for url in ("https://nfs.faireconomy.media/ff_calendar_thisweek.json",):
         try:
-            for e in _get_json(url):
+            rows = _get_json(url)
+            fetched_ok = True
+            for e in rows:
                 if e.get("impact") == "High" and e.get("country") in RELEVANT_COUNTRIES:
                     events.append({
                         "title": e.get("title"), "date": e.get("date"), "time": e.get("time"),
@@ -363,5 +370,5 @@ def fetch_upcoming() -> list[dict]:
 
     events.sort(key=sort_key)
     events = events[:30]
-    _upcoming_cache.update(data=events, ts=time.time())
+    _upcoming_cache.update(data=events, ts=time.time(), ttl=3600 if fetched_ok else CALENDAR_RETRY_SEC)
     return events

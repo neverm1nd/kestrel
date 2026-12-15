@@ -140,8 +140,15 @@ class Model:
             self.mu = np.nanmean(F, axis=0) if F.shape[1] else np.zeros(0)
             sd = np.nanstd(F, axis=0) if F.shape[1] else np.zeros(0)
             self.sd = np.where(sd > 0, sd, 1.0)
-        Z = np.nan_to_num((F - self.mu) / self.sd) if F.shape[1] else F
-        return np.hstack([np.ones((len(df), 1)), Z])
+            # Features with gaps in the training data get an explicit "missing" indicator, so a stale feed is
+            # visible to the model instead of silently acting as the average.
+            self.missing = [j for j in range(F.shape[1]) if np.isnan(F[:, j]).any()]
+        M = np.isnan(F)
+        Z = np.where(M, 0.0, (F - self.mu) / self.sd) if F.shape[1] else F
+        parts = [np.ones((len(df), 1)), Z]
+        if self.missing:
+            parts.append(M[:, self.missing].astype(float))
+        return np.hstack(parts)
 
     def _sig(self, df):
         return df["sigma"].to_numpy(float) if self.normalise else np.ones(len(df))
@@ -174,12 +181,57 @@ class Model:
         return out
 
 
+class GBMModel(Model):
+    """Non-linear version of Model: the mean of the standardised move comes from gradient-boosted trees
+    (scikit-learn HistGradientBoostingRegressor, which handles gaps natively). The scale, the residual
+    distribution and the touch probabilities are fitted as in Model, on the boosted residuals.
+    sklearn is imported lazily, so the live app does not need it."""
+
+    def fit(self, df: pd.DataFrame) -> "GBMModel":
+        from sklearn.ensemble import HistGradientBoostingRegressor
+        Model.fit(self, df)                      # ridge pieces: scale, touch probabilities, fallback
+        raw = df[self.features].to_numpy(float)
+        z = df["r"].to_numpy(float) / self._sig(df)
+        self.gbm = HistGradientBoostingRegressor(max_iter=200, learning_rate=0.05, max_depth=3,
+                                                 min_samples_leaf=100, random_state=0).fit(raw, z)
+        e = z - self.gbm.predict(raw)
+        X = self._X(df)
+        self.g_r = _ridge(X, np.log(np.abs(e) + 1e-3))
+        self.eps = np.sort(e / np.exp(X @ self.g_r))
+        return self
+
+    def prob(self, df: pd.DataFrame, k: float) -> dict:
+        X, sig = self._X(df), self._sig(df)
+        mu = self.gbm.predict(df[self.features].to_numpy(float))
+        s = np.exp(X @ self.g_r)
+        n = len(self.eps)
+        hi = (k / sig - mu) / s
+        lo = (-k / sig - mu) / s
+        out = {"close_up": 1 - np.searchsorted(self.eps, hi, side="left") / n,
+               "close_down": np.searchsorted(self.eps, lo, side="right") / n}
+        for side, ev in (("up", "touch_up"), ("dn", "touch_down")):
+            x = np.log(k / sig + 0.01) - X @ self.b_t[side]
+            out[ev] = 1 - np.searchsorted(self.eta[side], x, side="left") / len(self.eta[side])
+        return out
+
+
 def model_specs(symbol: str, entry: str, df: pd.DataFrame) -> dict:
     base = BASE_FEATURES[entry]
     full = base + [f for f in MACRO_FEATURES if df[f].notna().mean() > 0.5]
     if symbol == "NIFTY" and df["is_expiry"].notna().mean() > 0.5:
         full += EXPIRY_FEATURES
-    return {"none": ([], False), "vix": (base, True), "full": (full, True)}
+    specs = {"none": ([], False), "vix": (base, True), "full": (full, True)}
+    if _sklearn_available():                  # the boosted model is compared only where scikit-learn is installed
+        specs["gbm"] = (full, True, GBMModel)
+    return specs
+
+
+def _sklearn_available() -> bool:
+    try:
+        import sklearn  # noqa: F401
+        return True
+    except ImportError:
+        return False
 
 
 def outcomes(df: pd.DataFrame, k: float) -> dict:
@@ -199,8 +251,10 @@ def walk_forward(df: pd.DataFrame, specs: dict, min_train_years: int = 3, test_e
             test = test[test["date"] <= test_end]
         if len(train) < 500 or test.empty:
             continue
-        for name, (feats, norm) in specs.items():
-            m = Model(feats, norm).fit(train)
+        for name, spec in specs.items():
+            feats, norm = spec[0], spec[1]
+            cls = spec[2] if len(spec) > 2 else Model
+            m = cls(feats, norm).fit(train)
             for k in K_GRID:
                 p, y = m.prob(test, k), outcomes(test, k)
                 for ev in EVENTS:

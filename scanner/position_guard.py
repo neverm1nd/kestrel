@@ -10,7 +10,7 @@ different expiries of one underlying are combined at expiry values: an approxima
 from __future__ import annotations
 
 import logging
-from datetime import date
+from datetime import date, time
 
 logger = logging.getLogger(__name__)
 REALERT_GROWTH = 1.25          # alert again the same day if the maximum loss grows by 25%+
@@ -46,6 +46,19 @@ def max_loss(legs: list[dict], stops: list[float] | None = None) -> float | None
 
     worst = min(pnl(s) for s in grid)
     return round(max(0.0, -worst) - fixed, 2)
+
+
+def settled(inst: dict, now) -> bool:
+    """True for an option or future past its expiry close (15:30 IST on expiry day). Its outcome is fixed by
+    settlement, so it is no longer open risk, even while the broker still lists it as an open position."""
+    if inst.get("instrument_type") not in ("CE", "PE", "FUT"):
+        return False
+    exp = inst.get("expiry")
+    if not exp:
+        return False
+    if isinstance(exp, str):
+        exp = date.fromisoformat(exp)
+    return exp < now.date() or (exp == now.date() and now.time() >= time(15, 30))
 
 
 def _instrument_map(kite) -> dict[str, dict]:
@@ -129,6 +142,8 @@ def tick(kite, send, now) -> int:
     if not pct or not value:
         return 0
     net = (kite.positions() or {}).get("net", []) or []
+    instruments = _instrument_map(kite)
+    net = [p for p in net if not settled(instruments.get(p.get("tradingsymbol")) or {}, now)]
     if not any(p.get("quantity") for p in net):
         return 0
     try:
@@ -137,7 +152,7 @@ def tick(kite, send, now) -> int:
         orders = []
     sent = 0
     day = now.date().isoformat()
-    for b in check(net, orders, _instrument_map(kite), value, pct):
+    for b in check(net, orders, instruments, value, pct):
         key = (day, b["name"])
         size = float("inf") if b["max_loss"] is None else b["max_loss"]
         last = _alerted.get(key)

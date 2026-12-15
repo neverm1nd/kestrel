@@ -58,3 +58,15 @@ class Alerts(unittest.TestCase):
             self.assertEqual(pg.tick(kite, sent.append, now), 1)                           # doubled: again
         kite.orders.assert_called()
         self.assertFalse(any(c[0].startswith(("place", "modify", "cancel")) for c in kite.method_calls))
+
+
+class Settled(unittest.TestCase):
+    def test_expired_option_is_not_open_risk(self):
+        short_call = {"NIFTY26D1500000CE": {"name": "NIFTY", "instrument_type": "CE", "strike": 26000,
+                                            "expiry": "2026-12-15"}}
+        net = [pos("NIFTY26D1500000CE", -65, 120)]
+        now = datetime(2026, 12, 15, 15, 45)                 # after the 15:30 close on expiry day
+        self.assertTrue(pg.settled(short_call["NIFTY26D1500000CE"], now))
+        self.assertFalse(pg.settled(short_call["NIFTY26D1500000CE"], datetime(2026, 12, 15, 14, 0)))
+        self.assertTrue(pg.settled(short_call["NIFTY26D1500000CE"], datetime(2026, 12, 16, 9, 30)))
+        self.assertFalse(pg.settled({"instrument_type": "EQ"}, now))

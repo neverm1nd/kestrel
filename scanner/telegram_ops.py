@@ -215,12 +215,26 @@ def login_buttons() -> list:
     return [[{"text": "Log in to Kite", "url": login_link()}]]
 
 
+def _session_alive(kite) -> bool:
+    """A Kite object can exist with a token from yesterday or one Zerodha has revoked. A cheap profile call
+    tells whether Kite actually answers."""
+    try:
+        kite.profile()
+        return True
+    except Exception as e:
+        logger.info(f"Kite session check failed: {e}")
+        return False
+
+
 def _login_nudge(bot, now: datetime) -> None:
-    """8:45-9:30 on trading days, if Kite is not logged in: one message with a one-tap login button, and a
-    second one at 9:20 if still not logged in (the 9:30 picks need it)."""
+    """8:45-9:30 on trading days, if Kite is not logged in or its session no longer answers: one message with
+    a one-tap login button, and a second one at 9:20 if still not logged in (the 9:30 picks need it)."""
     from scanner import trade_quality as tq
     m = now.hour * 60 + now.minute
-    if not (LOGIN_LINK_FROM_MIN <= m < 9 * 60 + 30) or _kite() is not None or not tq.is_trading_day(now.date()):
+    if not (LOGIN_LINK_FROM_MIN <= m < 9 * 60 + 30) or not tq.is_trading_day(now.date()):
+        return
+    kite = _kite()
+    if kite is not None and _session_alive(kite):
         return
     day = now.date().isoformat()
     if f"{day}-loginlink" not in _sent_today:

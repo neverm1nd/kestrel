@@ -22,6 +22,7 @@ from pathlib import Path
 from kiteconnect import KiteConnect
 
 logger = logging.getLogger(__name__)
+_expired_logged: dict = {"day": None}
 
 TOKEN_FILE = Path(__file__).parent.parent / "data" / "kite_token.json"
 DEFAULT_KEY_DIR = Path(__file__).parent.parent.parent  # D:\ZerodhaTrading
@@ -82,7 +83,10 @@ class KiteAuth:
                 self._kite.set_access_token(self._access_token)
                 logger.info("Loaded saved access token for today")
             else:
-                logger.info("Saved token expired (different day), need fresh login")
+                # Called on every retry of the auto-connect loop: log it once per day, not every 30 seconds.
+                if _expired_logged["day"] != today:
+                    _expired_logged["day"] = today
+                    logger.info("Saved token expired (different day), need fresh login")
         except (json.JSONDecodeError, KeyError) as e:
             logger.warning(f"Could not load saved token: {e}")
 

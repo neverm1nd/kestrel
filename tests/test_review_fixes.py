@@ -477,9 +477,22 @@ class OneTapLogin(unittest.TestCase):
             tg._login_nudge(bot, datetime(2026, 12, 7, 9, 25))
             self.assertEqual(len(sent), 2)
         tg._sent_today.clear()
-        with mock.patch.object(tg, "_kite", return_value=object()):
+        class LiveKite:
+            def profile(self):
+                return {"user_id": "X"}
+
+        with mock.patch.object(tg, "_kite", return_value=LiveKite()):
             tg._login_nudge(bot, datetime(2026, 12, 7, 8, 50))           # already logged in: nothing
         self.assertEqual(len(sent), 2)
+
+        class DeadKite:
+            def profile(self):
+                raise RuntimeError("Invalid token")
+
+        tg._sent_today.clear()
+        with mock.patch.object(tg, "_kite", return_value=DeadKite()):
+            tg._login_nudge(bot, datetime(2026, 12, 7, 8, 50))           # object exists but Kite refuses: nudge
+        self.assertEqual(len(sent), 3)
         tg._sent_today.clear()
 
 

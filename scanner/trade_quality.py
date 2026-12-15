@@ -28,6 +28,14 @@ MIN_IV_HISTORY = 20
 RICH_RATIO, CHEAP_RATIO = 1.20, 0.85      # IV / realised vol
 MAX_LEG_SPREAD_PCT = 3.0                  # widest acceptable bid-ask, % of mid, on any leg
 MAX_LEG_SPREAD_PCT_STOCK = 1.5          # the same limit for stock options (tighter: they are thinner)
+
+# Hard gates from day type, opening gap and VIX velocity (algorithm overhaul 3/4).
+VIX_EXPAND_PCT = 15.0          # India VIX up this much over 5 days: half size
+VIX_SEVERE_PCT = 25.0          # up this much: no new credit spreads (short premium)
+VIX_SIZE_FACTOR = 0.5
+BIG_GAP_PCT = 1.0              # an opening gap of this size or more (either way)
+CREDIT_STRATEGIES = {"Bull put spread", "Bear call spread", "Iron condor"}
+DEBIT_STRATEGIES = {"Bull call spread", "Bear put spread"}
 MAX_SLIPPAGE_SHARE = 0.10                 # entry cost vs mid must stay under 10% of max profit
 CORR_LIMIT = 0.70                         # same-direction ideas more correlated than this are one bet
 CORR_DAYS = 60
@@ -275,6 +283,8 @@ def select_portfolio(ideas: list[dict], corr, max_positions: int, max_same_direc
             reason = "expected value is not positive after costs"
         elif (idea.get("score") or 0) < MIN_SCORE:
             reason = f"expected value too small ({(idea.get('score') or 0) * 100:.1f}% of risk, needs {MIN_SCORE:.0%})"
+        elif (gate := day_gate(idea)) is not None:
+            reason = gate
         elif idea["liquidity"] == "wide":
             reason = "bid-ask too wide"
         elif idea["edge"]["grade"] == "against":
@@ -305,6 +315,30 @@ def select_portfolio(ideas: list[dict], corr, max_positions: int, max_same_direc
 
 
 # ── 5. Backtest edge ─────────────────────────────────────────────
+
+def vix_roc_5d(vix_closes) -> float | None:
+    """India VIX change over the last 5 sessions, in percent. None when there is not enough history."""
+    if vix_closes is None or len(vix_closes) < 6 or not vix_closes[-6]:
+        return None
+    return (float(vix_closes[-1]) / float(vix_closes[-6]) - 1) * 100
+
+
+def day_gate(idea: dict) -> str | None:
+    """Why a new entry is blocked by today's day type, opening gap or VIX, or None. Gates run on fields that
+    the picks set before pricing: day_band ("quiet"/"normal"/"wide"), gap_pct, vix_roc_5d."""
+    strategy, band = idea.get("strategy"), idea.get("day_band")
+    gap, roc = idea.get("gap_pct"), idea.get("vix_roc_5d")
+    if strategy in CREDIT_STRATEGIES:
+        if band == "wide":
+            return "WIDE day expected: no new credit spreads"
+        if gap is not None and abs(gap) >= BIG_GAP_PCT:
+            return f"opening gap of {gap:+.1f}%: no new credit spreads"
+        if roc is not None and roc >= VIX_SEVERE_PCT:
+            return f"India VIX up {roc:.0f}% in 5 days: no new credit spreads"
+    if strategy in DEBIT_STRATEGIES and band == "quiet":
+        return "QUIET day expected: no new debit spreads"
+    return None
+
 
 def _leg_spread_limit(idea: dict) -> float:
     """Widest bid-ask allowed on a leg: MAX_LEG_SPREAD_PCT for indices, MAX_LEG_SPREAD_PCT_STOCK for stocks."""
@@ -427,6 +461,8 @@ def evaluate_ideas(kite, ideas: list[dict], today: date | None = None, budget_fa
         pass
     vix_closes = vix_df["close"].to_numpy() if vix_df is not None else None
     vix = float(vix_closes[-1]) if vix_closes is not None and len(vix_closes) else None
+    roc = vix_roc_5d(vix_closes)
+    ideas = [{**i, "vix_roc_5d": roc, "vix_expanding": roc is not None and roc >= VIX_EXPAND_PCT} for i in ideas]
     iv_hist = oc._load_iv_history()
     instruments = oc._instruments(kite)
     closes_cache: dict = {}
@@ -483,8 +519,9 @@ def evaluate_ideas(kite, ideas: list[dict], today: date | None = None, budget_fa
         vol = vol_context(leg_iv, c.to_numpy() if c is not None else None, iv_hist.get(sym), vix_closes)
         tdays = trading_days_between(today, exp)
         edge = setup_edge(idea.get("setup"), DIRECTION.get(idea.get("direction"), 0), backtest, tdays)
+        factor = budget_factor * (VIX_SIZE_FACTOR if idea.get("vix_expanding") else 1.0)
         out.append(evaluate_idea(idea, legs, spot, rows[0].get("lot_size"), t_years * 365, vol, edge, plan, vix,
-                                 budget_factor))
+                                 factor))
 
     risk = plan.get("risk", {})
     select_portfolio([o for o in out], lambda a, b: returns_corr(closes(a), closes(b)),

@@ -566,6 +566,14 @@ def run(kite, order_mgr, send, today: date | None = None, force: bool = False, s
         disc = None
     factor = float((disc or {}).get("size_factor", 1.0))
     # Smaller rupee risk is applied as a narrower spread (paper and real alike), so it can be measured.
+    # Day type and opening gap go onto each idea before pricing, so the entry gates can use them.
+    from scanner import forward_log as _fl
+    from core import day_type as _dt
+    syms = sorted({i["symbol"] for i in ideas if i.get("symbol")})
+    gaps_pre = _fl.open_gaps(kite, syms)
+    bands = {s: _dt.for_symbol(s, today, gaps_pre.get(s)) for s in syms}
+    ideas = [{**i, "day_band": (bands.get(i.get("symbol")) or {}).get("band"),
+              "gap_pct": gaps_pre.get(i.get("symbol"))} for i in ideas]
     priced = tq.evaluate_ideas(kite, ideas, today, budget_factor=factor)
     from scanner import forward_log
     gaps = forward_log.open_gaps(kite, [i["symbol"] for i in priced["ideas"] if i.get("symbol")])

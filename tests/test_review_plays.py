@@ -143,7 +143,7 @@ class RetiredNotSent(unittest.TestCase):
             sent = []
             table = {"LEVELS·Breakout": {"status": "retired", "n": 40, "avg_r": -0.2, "lower_r": -0.3}}
             with mock.patch.object(plays, "statuses", return_value=table), \
-                    mock.patch.object(mp, "report_ideas", return_value=([{"id": "x"}], "f")), \
+                    mock.patch.object(mp, "report_ideas", return_value=([{"id": "x", "symbol": "NIFTY"}], "f")), \
                     mock.patch.object(mp.tq, "evaluate_ideas", return_value=t.priced("NIFTY")):
                 res = mp.run(object(), SimpleNamespace(), lambda txt, b=None, silent=False: sent.append(txt),
                              today=date(2026, 12, 7), slot="09:30")

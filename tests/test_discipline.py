@@ -138,7 +138,7 @@ class PaperTags(unittest.TestCase):
             om = SimpleNamespace(_risk=SimpleNamespace(discipline=lambda: {
                 "blocks": {"event": "Union Budget today: such days swing 2-6x normal. Standing aside."},
                 "size_factor": 1.0}))
-            with mock.patch.object(mp, "report_ideas", return_value=([{"id": "x"}], "f")), \
+            with mock.patch.object(mp, "report_ideas", return_value=([{"id": "x", "symbol": "NIFTY"}], "f")), \
                     mock.patch.object(mp.tq, "evaluate_ideas", return_value=t.priced("NIFTY")):
                 mp.run(object(), om, lambda txt, b=None, silent=False: sent.append(txt), today=date(2026, 12, 7), slot="09:30")
             self.assertIn("FOR REAL THIS WOULD BE BLOCKED (Union Budget today", sent[0])
@@ -157,7 +157,7 @@ class PaperTags(unittest.TestCase):
                     "automation": {"picks_mode": "paper"}}
             sent = []
             with mock.patch.object(mp.tq, "load_plan", return_value=plan), \
-                    mock.patch.object(mp, "report_ideas", return_value=([{"id": "x"}], "f")), \
+                    mock.patch.object(mp, "report_ideas", return_value=([{"id": "x", "symbol": "NIFTY"}], "f")), \
                     mock.patch.object(mp.tq, "evaluate_ideas", return_value=t.priced("NIFTY", "BANKNIFTY")):
                 mp.run(object(), SimpleNamespace(), lambda txt, b=None, silent=False: sent.append(txt),
                        today=date(2026, 12, 7), slot="09:30")
@@ -190,7 +190,7 @@ class WidthIsSize(unittest.TestCase):
         try:
             om = SimpleNamespace(_risk=SimpleNamespace(discipline=lambda: {"blocks": {}, "size_factor": 0.5,
                                                                             "size_reason": "x"}))
-            with mock.patch.object(mp, "report_ideas", return_value=([{"id": "x"}], "f")), \
+            with mock.patch.object(mp, "report_ideas", return_value=([{"id": "x", "symbol": "NIFTY"}], "f")), \
                     mock.patch.object(mp.tq, "evaluate_ideas", return_value=t.priced("NIFTY")) as ev:
                 mp.run(object(), om, lambda txt, b=None, silent=False: None, today=date(2026, 12, 7), slot="09:30")
             self.assertEqual(ev.call_args.kwargs.get("budget_factor"), 0.5)

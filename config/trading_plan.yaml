@@ -291,6 +291,9 @@ automation:
   picks_times: ["09:30", "11:00", "13:00"]   # pick runs; later runs add trades up to max_open_positions a day,
                                      # never a second one on the same index or stock (paper mode only)
   picks_max_lots: 1                  # start small: cap each pick at 1 lot; raise once fills look right
+  enable_levels_fallback: false      # when no recent CHARTDESK report exists, do not fall back to LEVELS rule
+                                     # ideas (zero measured edge). Off: the pick slot is skipped and logged.
+  indices_only: true                 # automated picks (report and rule ideas) only on NIFTY, BANKNIFTY, SENSEX
   engine_proposals: false            # older 30-minute NIFTY/BANKNIFTY engine proposals (one source only)
   require_edge: false                # (paper: off, so the best positive-EV idea is paper-traded daily) pick only with a backtest-supported setup or clearly mispriced options
                                      # (debit when IV is cheap vs realised, credit when rich); else stand aside

@@ -132,7 +132,7 @@ class LaterRuns(unittest.TestCase):
 
     def run_at(self, slot, *syms):
         sent = []
-        with mock.patch.object(mp, "report_ideas", return_value=([{"id": "x"}], "f")), \
+        with mock.patch.object(mp, "report_ideas", return_value=([{"id": "x", "symbol": "NIFTY"}], "f")), \
                 mock.patch.object(mp.tq, "evaluate_ideas", return_value=self.priced(*syms)):
             res = mp.run(object(), SimpleNamespace(), lambda t, b=None, silent=False: sent.append(t),
                          today=date(2026, 12, 7), slot=slot)

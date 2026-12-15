@@ -234,7 +234,7 @@ class PicksWriteForwardLog(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(fl, "DB_FILE", Path(d) / "f.db"), \
                 mock.patch.object(mp, "META_FILE", Path(d) / "meta.json"):
             priced = {"ideas": [idea(selected=False, skip_reason="EV not positive")]}
-            with mock.patch.object(mp, "report_ideas", return_value=([{"id": "x"}], "f")), \
+            with mock.patch.object(mp, "report_ideas", return_value=([{"id": "x", "symbol": "NIFTY"}], "f")), \
                     mock.patch.object(mp.tq, "evaluate_ideas", return_value=priced):
                 mp.run(object(), SimpleNamespace(), lambda t, b=None: None, today=date(2026, 12, 7), force=True)
             s = fl.stats()

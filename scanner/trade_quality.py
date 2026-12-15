@@ -27,6 +27,7 @@ RV_DAYS = 20
 MIN_IV_HISTORY = 20
 RICH_RATIO, CHEAP_RATIO = 1.20, 0.85      # IV / realised vol
 MAX_LEG_SPREAD_PCT = 3.0                  # widest acceptable bid-ask, % of mid, on any leg
+MAX_LEG_SPREAD_PCT_STOCK = 1.5          # the same limit for stock options (tighter: they are thinner)
 MAX_SLIPPAGE_SHARE = 0.10                 # entry cost vs mid must stay under 10% of max profit
 CORR_LIMIT = 0.70                         # same-direction ideas more correlated than this are one bet
 CORR_DAYS = 60
@@ -305,6 +306,12 @@ def select_portfolio(ideas: list[dict], corr, max_positions: int, max_same_direc
 
 # ── 5. Backtest edge ─────────────────────────────────────────────
 
+def _leg_spread_limit(idea: dict) -> float:
+    """Widest bid-ask allowed on a leg: MAX_LEG_SPREAD_PCT for indices, MAX_LEG_SPREAD_PCT_STOCK for stocks."""
+    from scanner.options_chain import INDEX_NAMES
+    return MAX_LEG_SPREAD_PCT if str(idea.get("symbol", "")).upper() in INDEX_NAMES else MAX_LEG_SPREAD_PCT_STOCK
+
+
 def setup_edge(setup: str | None, direction: int, backtest: dict | None, trading_days: float) -> dict:
     """
     Grade a setup against the level backtest (daily timeframe). The backtest's numbers are measured in
@@ -364,7 +371,7 @@ def evaluate_idea(idea: dict, legs: list[dict], spot: float, lot: int | None, da
     slippage = sum((leg["ask"] - leg["bid"]) / 2 for leg in legs if leg.get("source") == "mid")
     if any(leg.get("source") != "mid" for leg in legs):
         liquidity = "no_quote"
-    elif (max((leg.get("spread_pct") or 0) for leg in legs) > MAX_LEG_SPREAD_PCT
+    elif (max((leg.get("spread_pct") or 0) for leg in legs) > _leg_spread_limit(idea)
           or (prof["max_profit"] and slippage > MAX_SLIPPAGE_SHARE * prof["max_profit"])):
         liquidity = "wide"
     else:

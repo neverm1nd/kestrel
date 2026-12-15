@@ -297,7 +297,7 @@ class Picks(unittest.TestCase):
         plan = {"account": {"capital_allocated": 500000}, "risk": {"max_risk_per_trade_pct": 2,
                 "max_risk_per_trade_inr": 10000, "max_lots_per_position": 2}, "regimes": {},
                 "automation": {"picks_mode": "live"}}
-        with mock.patch.object(mp, "report_ideas", return_value=([{"id": "x"}], "2026-12-04_ideas.json")), \
+        with mock.patch.object(mp, "report_ideas", return_value=([{"id": "x", "symbol": "NIFTY"}], "2026-12-04_ideas.json")), \
                 mock.patch.object(mp.tq, "evaluate_ideas", return_value=self._priced()), \
                 mock.patch.object(mp.tq, "load_plan", return_value=plan):
             res = mp.run(object(), om, lambda t, b=None: sent.append((t, b)), today=date(2026, 12, 7), force=True)
@@ -323,7 +323,7 @@ class Picks(unittest.TestCase):
         def no_orders(**kw):
             raise AssertionError("paper mode must not create a proposal")
 
-        with mock.patch.object(mp, "report_ideas", return_value=([{"id": "x"}], "f")), \
+        with mock.patch.object(mp, "report_ideas", return_value=([{"id": "x", "symbol": "NIFTY"}], "f")), \
                 mock.patch.object(mp.tq, "evaluate_ideas", return_value=self._priced()), \
                 mock.patch.object(mp.tq, "load_plan", return_value=plan):
             res = mp.run(object(), SimpleNamespace(create_proposal=no_orders),
@@ -343,7 +343,7 @@ class Picks(unittest.TestCase):
     def test_run_says_when_nothing_qualifies(self):
         sent = []
         priced = {"ideas": [{"symbol": "TCS", "strategy": "x", "selected": False, "skip_reason": "EV not positive"}]}
-        with mock.patch.object(mp, "report_ideas", return_value=([{"id": "x"}], "f")), \
+        with mock.patch.object(mp, "report_ideas", return_value=([{"id": "x", "symbol": "NIFTY"}], "f")), \
                 mock.patch.object(mp.tq, "evaluate_ideas", return_value=priced):
             mp.run(object(), SimpleNamespace(), lambda t, b=None: sent.append(t), today=date(2026, 12, 7), force=True)
         self.assertIn("Standing aside", sent[0])
@@ -375,7 +375,7 @@ class Settings(Temp):
         plan = {"account": {"capital_allocated": 500000}, "risk": {"max_risk_per_trade_pct": 5,
                 "max_risk_per_trade_inr": 50000, "max_lots_per_position": 2}, "regimes": {},
                 "automation": {"picks_max_lots": 1, "picks_mode": "live"}}
-        with mock.patch.object(mp, "report_ideas", return_value=([{"id": "x"}], "f")), \
+        with mock.patch.object(mp, "report_ideas", return_value=([{"id": "x", "symbol": "NIFTY"}], "f")), \
                 mock.patch.object(mp.tq, "evaluate_ideas", return_value=priced), \
                 mock.patch.object(mp.tq, "load_plan", return_value=plan):
             mp.run(object(), SimpleNamespace(create_proposal=create_proposal), lambda t, b=None: sent.append(t),

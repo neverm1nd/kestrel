@@ -33,6 +33,7 @@ IDEAS_MAX_AGE_DAYS = 4
 MIN_DAYS_TO_EXPIRY = 5                 # no new entries into the last few days of a contract
 BREAK_LOOKBACK_DAYS = 5                # a break or retest counts if it happened in the last 5 calendar days
 MAX_RULE_CANDIDATES = 40
+AUTOMATED_INDICES = {"NIFTY", "BANKNIFTY", "SENSEX"}   # automation.indices_only: the only automated picks
 TOP_TURNOVER_STOCKS = 20               # rule ideas: indices, the plan's stocks, and the 20 most traded stocks
 PICK_TTL_SEC = 900                     # approve within 15 minutes, or the proposal expires
 SKIP_SYMBOLS = {"NIFTYNXT50"}          # options barely trade
@@ -542,8 +543,15 @@ def run(kite, order_mgr, send, today: date | None = None, force: bool = False, s
     ideas, source = report_ideas(today)
     origin = f"evening report {source}" if source else None
     if not ideas:
-        ideas, source = rule_ideas(kite, today)
-        origin = f"rules from {source}" if source else "no level scan"
+        if _automation_flag("enable_levels_fallback", False):
+            ideas, source = rule_ideas(kite, today)
+            origin = f"rules from {source}" if source else "no level scan"
+        else:
+            origin = "no CHARTDESK report within 4 days; LEVELS fallback is off (automation.enable_levels_fallback)"
+            logger.info(f"Pick slot {slot} skipped: {origin}")
+    ideas, dropped = _automated_only(ideas)
+    if dropped:
+        logger.info(f"Pick slot {slot}: {dropped} stock idea(s) dropped (automation.indices_only)")
     result = {"day": today, "origin": origin, "ideas": len(ideas), "sent": [], "skipped": []}
     if not ideas:
         if first_run or force:
@@ -702,6 +710,19 @@ def run(kite, order_mgr, send, today: date | None = None, force: bool = False, s
                     f"Standing aside. Top reasons: {reasons}")
     _last_run.update(result)
     return result
+
+
+def _automated_only(ideas: list[dict]) -> tuple[list[dict], int]:
+    """With automation.indices_only (default on), keep only the automated indices. Returns (ideas, dropped)."""
+    if not _automation_flag("indices_only", True):
+        return ideas, 0
+    keep = [i for i in ideas if i.get("symbol") in AUTOMATED_INDICES]
+    return keep, len(ideas) - len(keep)
+
+
+def _automation_flag(key: str, default: bool) -> bool:
+    """A boolean key under automation: in trading_plan.yaml, read at call time."""
+    return bool((tq.load_plan().get("automation") or {}).get(key, default))
 
 
 def _index_names() -> set[str]:

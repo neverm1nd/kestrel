@@ -1,0 +1,9 @@
+[Unit]
+Description=Monday 21:00 IST: Kestrel check summary
+
+[Timer]
+OnCalendar=Mon *-*-* 21:00:00 Asia/Kolkata
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,9 @@
+[Unit]
+Description=Kestrel: read-only Monday check, one Telegram summary (never places orders)
+
+[Service]
+Type=oneshot
+User=ubuntu
+SupplementaryGroups=kestrel
+Environment=SINCE=today 00:00
+ExecStart=/home/ubuntu/kestrel-agent/deploy/monday_check.sh

@@ -167,7 +167,8 @@ class TickOnce(unittest.TestCase):
         self.assertTrue(alerts)
         self.assertEqual(alerts[0][0][0]["callback_data"], "exitpos:P9")
 
-    def test_auto_close_when_auto_on(self):
+    @mock.patch("core.automation_mode.automated", return_value=True)   # these test live picks / auto exits
+    def test_auto_close_when_auto_on(self, _am=None):
         cl = self.run_tick(ltp=200.0, cfg=CFG_ON)
         self.assertTrue(cl.called)
 

@@ -285,7 +285,8 @@ class Picks(unittest.TestCase):
         bad = {"symbol": "TCS", "strategy": "Bull call spread", "selected": False, "skip_reason": "EV not positive"}
         return {"ideas": [good, bad], "vix": 15.1, "regime": "normal_volatility"}
 
-    def test_run_sends_proposal_with_risk_and_profit(self):
+    @mock.patch("core.automation_mode.automated", return_value=True)   # these test live picks / auto exits
+    def test_run_sends_proposal_with_risk_and_profit(self, _am=None):
         sent, made = [], []
 
         def create_proposal(**kw):
@@ -363,7 +364,8 @@ class Settings(Temp):
         legs = mp._vertical("bull_call", STRIKES, 25699, 356, n=2)
         self.assertEqual([l["strike"] for l in legs], [25700.0, 25800.0])
 
-    def test_lot_cap_from_plan(self):
+    @mock.patch("core.automation_mode.automated", return_value=True)   # these test live picks / auto exits
+    def test_lot_cap_from_plan(self, _am=None):
         sent, made = [], []
         priced = Picks()._priced()
         priced["ideas"][0]["size"] = {"lots": 2}

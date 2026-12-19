@@ -351,6 +351,16 @@ def _idea_bg(bot: _Bot, msg: dict) -> None:
 
 
 def _on_command(text: str) -> str | None:
+    if text.split()[:1] == ["/mode"]:           # automation switch: manual or automated
+        from core import automation_mode
+        parts = text.split()
+        if len(parts) == 1:
+            return automation_mode.status_text()
+        try:
+            automation_mode.set_mode(parts[1])
+        except ValueError:
+            return "Use /mode auto or /mode manual."
+        return automation_mode.status_text()
     if text.startswith("/ideas ask"):
         from scanner import ideas
         q = text[len("/ideas ask"):].strip()

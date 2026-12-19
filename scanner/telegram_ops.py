@@ -435,6 +435,10 @@ def _poll(bot: _Bot) -> None:
                     if text == "/test":
                         bot.send(TEST_TEXT, TEST_BUTTONS)
                         continue
+                    if text == "/login":          # on-demand Kite login button (same chat only, checked above)
+                        bot.send("Kite login: tap below. Zerodha's login opens, and Kestrel picks it up when you finish.",
+                                 login_buttons())
+                        continue
                     reply = _on_command(text)
                     if reply:
                         bot.send(reply)

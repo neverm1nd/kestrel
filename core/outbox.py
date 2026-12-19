@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from datetime import datetime
 
 from core import feedback
@@ -25,8 +26,11 @@ def enqueue(text: str, buttons: list | None = None, path=None) -> str:
     row = {"id": mid, "text": text, "buttons": buttons or [], "sent": False,
            "at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
     p.parent.mkdir(parents=True, exist_ok=True)
+    new = not p.exists()
     with p.open("a", encoding="utf-8") as f:
         f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    if new:
+        os.chmod(p, 0o664)  # the bot (kestrel group) must be able to mark rows sent
     return mid
 
 

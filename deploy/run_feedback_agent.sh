@@ -2,6 +2,7 @@
 # Runs the feedback agent after market close: reads new Telegram feedback, makes changes on a branch in the
 # agent clone, tests them, and asks the owner on Telegram. Nothing is merged or deployed here.
 set -euo pipefail
+umask 002   # files written here (outbox, queue) must stay writable by the kestrel group
 CLAUDE_BIN="${CLAUDE_BIN:-/home/ubuntu/.local/bin/claude}"
 AGENT=/home/ubuntu/kestrel-agent
 export KESTREL_DATA_DIR=/opt/kestrel/systematic-trading/data   # the live feedback file and queue state

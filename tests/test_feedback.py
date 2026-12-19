@@ -32,6 +32,26 @@ class Feedback(unittest.TestCase):
                             lambda: "", path=None)
         self.assertIn("something went wrong", sent[0])
 
+    def test_voice_download_retries_after_a_reset(self):
+        ok = mock.MagicMock()
+        ok.__enter__.return_value.read.return_value = b"audio"
+        calls = {"n": 0}
+
+        def fake_call(token, method, payload):
+            return {"result": {"file_path": "voice/a.ogg"}}
+
+        def fake_open(url, timeout=0):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise ConnectionResetError(104, "Connection reset by peer")
+            return ok
+
+        with mock.patch.object(feedback, "_call", side_effect=fake_call), \
+                mock.patch("urllib.request.urlopen", side_effect=fake_open), \
+                mock.patch("time.sleep"):
+            self.assertEqual(feedback._fetch_voice("tok", "fid"), b"audio")
+        self.assertEqual(calls["n"], 2)
+
     def test_transcribe_reads_gemini_reply(self):
         fake = mock.MagicMock()
         fake.__enter__.return_value.read.return_value = json.dumps(

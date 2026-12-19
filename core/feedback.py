@@ -62,10 +62,7 @@ def _handle(msg: dict, token: str, send, positions_text, path: Path | None = Non
         positions = "(positions unavailable)"
     if msg.get("voice"):
         try:
-            info = _call(token, "getFile", {"file_id": msg["voice"]["file_id"]})
-            with urllib.request.urlopen(
-                    f"https://api.telegram.org/file/bot{token}/{info['result']['file_path']}", timeout=60) as r:
-                audio = r.read()
+            audio = _fetch_voice(token, msg["voice"]["file_id"])
             text = transcribe(audio, msg["voice"].get("mime_type", "audio/ogg"), os.getenv("GEMINI_API_KEY", ""))
             source = "voice"
         except Exception as e:
@@ -83,3 +80,19 @@ def _call(token: str, method: str, payload: dict) -> dict:
                                  data=json.dumps(payload).encode(), headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=20) as r:
         return json.loads(r.read())
+
+
+def _fetch_voice(token: str, file_id: str, attempts: int = 3) -> bytes:
+    """Download a voice note from Telegram. Connection resets (errno 104) are common, so retry with a pause."""
+    import time
+    last = None
+    for i in range(attempts):
+        try:
+            info = _call(token, "getFile", {"file_id": file_id})
+            with urllib.request.urlopen(
+                    f"https://api.telegram.org/file/bot{token}/{info['result']['file_path']}", timeout=60) as r:
+                return r.read()
+        except Exception as e:        # network blips: the next attempt usually works
+            last = e
+            time.sleep(2 * (i + 1))
+    raise last

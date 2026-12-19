@@ -169,6 +169,7 @@ def _spread_block(kite, prop) -> str | None:
     if kite is None:
         return "Kite is not connected, so the order book cannot be checked."
     spread_cost = 0.0
+    priced = []
     for leg in prop.legs:
         key = f"{leg.exchange}:{leg.tradingsymbol}"
         try:
@@ -183,8 +184,13 @@ def _spread_block(kite, prop) -> str | None:
             return f"{key}: {why}."
         if ask > bid > 0:
             spread_cost += (ask - bid) * float(leg.quantity)     # half paid entering, half exiting
+        mid = (bid + ask) / 2 if ask > bid > 0 else float(q.get("last_price") or 0)
+        priced.append({"transaction_type": leg.transaction_type, "quantity": leg.quantity, "price": mid})
+    from core import charges as statutory
+    fees = statutory.round_trip_fees(priced, exchange=prop.legs[0].exchange if prop.legs else "NFO") if priced else 0.0
+    cost = spread_cost + fees                                    # spread and statutory charges, round trip
     budget = float(((tq.load_plan().get("max_spread") or {}).get("cost_pct_of_profit", 20)))
-    ok, why = order_rules.spread_cost_ok(spread_cost, float(getattr(prop, "max_profit_inr", 0) or 0), budget)
+    ok, why = order_rules.spread_cost_ok(cost, float(getattr(prop, "max_profit_inr", 0) or 0), budget)
     if not ok:
         return why + ". Nothing was placed."
     return None

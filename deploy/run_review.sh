@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Runs the read-only daily-review skill headlessly, then sends a summary to Telegram.
 # Usage: run_review.sh market|overall
-# Needs the Claude Code CLI on the server. CLAUDE_BIN sets its path (default: claude).
+# Needs the Claude Code CLI on the server. CLAUDE_BIN sets its path (default: /home/ubuntu/.local/bin/claude).
 set -euo pipefail
 KIND="${1:?usage: run_review.sh market|overall}"
-CLAUDE_BIN="${CLAUDE_BIN:-claude}"
+CLAUDE_BIN="${CLAUDE_BIN:-/home/ubuntu/.local/bin/claude}"
 ROOT=/opt/kestrel/systematic-trading
 cd "$ROOT"
 DAY=$(TZ=Asia/Kolkata date +%F)

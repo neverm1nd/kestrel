@@ -46,7 +46,7 @@ from strategies.strategy_engine import StrategyEngine
 from logging.handlers import TimedRotatingFileHandler  # noqa: E402
 from pathlib import Path as _Path  # noqa: E402
 
-_LOG_DIR = _Path(__file__).resolve().parent / "data"
+_LOG_DIR = _Path(os.getenv("KESTREL_DATA_DIR") or (_Path(__file__).resolve().parent / "data"))  # tests point this at a temp dir
 PROPOSALS_FILE = _LOG_DIR / "proposals.json"
 _LOG_DIR.mkdir(exist_ok=True)
 _file_log = TimedRotatingFileHandler(_LOG_DIR / "kestrel.log", when="midnight",

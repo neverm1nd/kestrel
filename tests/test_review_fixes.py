@@ -508,12 +508,20 @@ class OneTapLogin(unittest.TestCase):
 class ApiGuard(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        import tempfile
         from unittest import mock
         from fastapi.testclient import TestClient
         # the live .env is not needed for these route checks; skip loading it
-        with mock.patch("dotenv.main.DotEnv.dict", return_value={}):
+        # and keep the app's log and proposal files out of the live data folder
+        cls._tmp = tempfile.TemporaryDirectory()
+        with mock.patch.dict("os.environ", {"KESTREL_DATA_DIR": cls._tmp.name}), \
+                mock.patch("dotenv.main.DotEnv.dict", return_value={}):
             import app
         cls.client = TestClient(app.app)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp.cleanup()
 
     def test_state_change_needs_client_header(self):
         r = self.client.post("/api/trade/reject/nope")

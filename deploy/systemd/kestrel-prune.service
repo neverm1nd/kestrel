@@ -1,0 +1,7 @@
+[Unit]
+Description=Kestrel: delete merged branches older than 7 days (local and GitHub)
+
+[Service]
+Type=oneshot
+User=ubuntu
+ExecStart=/home/ubuntu/kestrel-agent/deploy/prune_branches.sh

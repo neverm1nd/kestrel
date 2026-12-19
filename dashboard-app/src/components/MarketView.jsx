@@ -6,11 +6,26 @@ import { Panel } from './ui.jsx';
 // "What this means today": the Day Trend read in plain English. Reads the saved Day Trend view and refreshes it
 // every 30 seconds, so the card follows the data as it changes.
 const REFRESH_MS = 30000;
+const COLLAPSE_KEY = 'kestrel.marketView.collapsed';
+
+function readCollapsed() {
+  try { return localStorage.getItem(COLLAPSE_KEY) === '1'; } catch { return false; }
+}
 
 // hideHeadline: the Market Bias screen shows the same headline as the Command Center, so it hides it there.
+// When collapsed, the one-line headline stays visible and the detail sections hide. The choice is remembered.
 export default function MarketView({ canTrade = null, hideHeadline = false }) {
   const [view, setView] = useState(null);
   const [err, setErr] = useState(null);
+  const [collapsed, setCollapsed] = useState(readCollapsed);
+
+  function toggle() {
+    setCollapsed((c) => {
+      const next = !c;
+      try { localStorage.setItem(COLLAPSE_KEY, next ? '1' : '0'); } catch { /* private mode: keep in memory only */ }
+      return next;
+    });
+  }
 
   useEffect(() => {
     let alive = true;
@@ -32,10 +47,15 @@ export default function MarketView({ canTrade = null, hideHeadline = false }) {
     );
   }
   const n = plainEnglish(view, canTrade);
+  const toggleBtn = (
+    <button type="button" className="btn ghost" onClick={toggle} aria-expanded={!collapsed}>
+      {collapsed ? 'Show detail' : 'Hide detail'}
+    </button>
+  );
   return (
-    <Panel title={title}>
+    <Panel title={title} actions={toggleBtn}>
       {!hideHeadline && <div className={`mv-headline ${n.tone}`}>{n.headline}</div>}
-      {n.sections.map((s) => (
+      {!collapsed && n.sections.map((s) => (
         <div key={s.key} className="mv-section">
           <div className="mv-title">{s.title}</div>
           {s.lines.map((l, i) => <p key={i} className="mv-line">{l}</p>)}

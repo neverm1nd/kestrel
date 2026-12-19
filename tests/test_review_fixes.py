@@ -155,6 +155,9 @@ class RiskNumbers(unittest.TestCase):
         rm._capital, rm._risk = 500000, {}
         rm._init_db()
         rm.live_pnl_provider = lambda: -1000.0
+        # isolate from the live account ledger and value file
+        rm.ledger_path = db.parent / "no_ledger.json"
+        rm.value_path = db.parent / "no_value.json"
         return rm
 
     def add(self, db, tid, pnl, exit_ts, status="exited"):
@@ -275,7 +278,9 @@ class Invalidation(unittest.TestCase):
 class Approval(unittest.TestCase):
     def om(self, age_sec):
         calls = []
-        prop = SimpleNamespace(proposal_id="p", status=OrderStatus.PENDING, legs=[],
+        prop = SimpleNamespace(proposal_id="p", status=OrderStatus.PENDING, legs=[], strategy="x",
+                               underlying="NIFTY", spot_at_entry=100.0,
+                               expiry=(datetime.now().date() + timedelta(days=30)).isoformat(),
                                timestamp=(datetime.now() - timedelta(seconds=age_sec)).isoformat())
 
         def execute(pid, emotion="calm"):
@@ -289,7 +294,8 @@ class Approval(unittest.TestCase):
     def test_stale_proposal_refused(self):
         from scanner import approval
         om, calls, prop = self.om(1000)
-        out = approval.approve(om, None, "p", ttl_sec=900)
+        with mock.patch("scanner.order_rules.in_execution_window", return_value=True):
+            out = approval.approve(om, None, "p", ttl_sec=900)
         self.assertFalse(out["ok"])
         self.assertEqual(calls, [])
         self.assertEqual(prop.status, OrderStatus.REJECTED)
@@ -297,7 +303,10 @@ class Approval(unittest.TestCase):
     def test_fresh_proposal_placed(self):
         from scanner import approval
         om, calls, _ = self.om(10)
-        with mock.patch("scanner.morning_picks.is_pick", return_value=False):
+        with mock.patch("scanner.morning_picks.is_pick", return_value=False), \
+                mock.patch("scanner.order_rules.in_execution_window", return_value=True), \
+                mock.patch("scanner.approval._spot_now", return_value=100.0), \
+                mock.patch("scanner.approval._spread_block", return_value=None):
             out = approval.approve(om, None, "p", ttl_sec=900)
         self.assertTrue(out["ok"])
         self.assertEqual(calls, ["p"])
@@ -499,8 +508,11 @@ class OneTapLogin(unittest.TestCase):
 class ApiGuard(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        from unittest import mock
         from fastapi.testclient import TestClient
-        import app
+        # the live .env is not needed for these route checks; skip loading it
+        with mock.patch("dotenv.main.DotEnv.dict", return_value={}):
+            import app
         cls.client = TestClient(app.app)
 
     def test_state_change_needs_client_header(self):

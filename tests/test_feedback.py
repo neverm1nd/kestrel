@@ -25,6 +25,13 @@ class Feedback(unittest.TestCase):
             self.assertEqual(rows[0]["positions"], "NIFTY 1 lot")
             self.assertIn("Saved feedback", sent[0])
 
+    def test_failure_is_reported_in_chat(self):
+        sent = []
+        with mock.patch.object(feedback, "save", side_effect=OSError("disk full")):
+            feedback.handle({"text": "#feedback x"}, "tok", lambda t, silent: sent.append(t),
+                            lambda: "", path=None)
+        self.assertIn("something went wrong", sent[0])
+
     def test_transcribe_reads_gemini_reply(self):
         fake = mock.MagicMock()
         fake.__enter__.return_value.read.return_value = json.dumps(

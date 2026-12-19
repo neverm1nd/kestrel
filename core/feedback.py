@@ -47,7 +47,14 @@ def is_feedback(msg: dict) -> bool:
 
 
 def handle(msg: dict, token: str, send, positions_text, path: Path | None = None) -> None:
-    """Save one feedback message and reply in the chat. Runs in a background thread."""
+    """Save one feedback message and reply in the chat. Runs in a background thread; never dies silently."""
+    try:
+        _handle(msg, token, send, positions_text, path)
+    except Exception as e:
+        send(f"Feedback not saved, something went wrong: {e}", False)
+
+
+def _handle(msg: dict, token: str, send, positions_text, path: Path | None = None) -> None:
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     try:
         positions = (positions_text() or "")[:600]

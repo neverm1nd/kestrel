@@ -17,7 +17,9 @@ merges, tests, pushes, deploys and restarts. You do none of that.
 3. For each item, decide:
    - **Clear and safe** (docs, dashboard text, a report or alert wording, a test): plan the change.
    - **Unclear**: ask one short question with `scripts/feedback_queue.py ask <id> "<question>"`, then send it on Telegram:
-     `/home/ubuntu/.venv-kestrel-test/bin/python scripts/feedback_queue.py notify "Question about <id>: ...  Reply with #answer <qid> your answer."`
+     `/home/ubuntu/.venv-kestrel-test/bin/python scripts/feedback_queue.py ask <id> "<question>" --option "<choice 1>" --option "<choice 2>" ...`
+     This sends the question with tap buttons (one per option, Done, Type my own). Give 2 to 4 short options, the
+     recommended one first. The owner's taps are saved as answers for you; no typing is needed.
      Do not guess. Mark the item unprocessed, so it is picked up again after the answer arrives.
    - **Touches trading, orders, Kite login, risk limits or the live state**: do not change code. Ask the owner first
      with the question above, and say why it's high-risk.

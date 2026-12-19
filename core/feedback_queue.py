@@ -52,11 +52,18 @@ def mark_processed(ids: list[str], state_path: Path | None = None) -> None:
     state_file.write_text(json.dumps({"processed": sorted(done)}))
 
 
-def add_question(text: str, about: str, path: Path | None = None) -> str:
+def add_question(text: str, about: str, path: Path | None = None, options: list[str] | None = None) -> str:
     qid = hashlib.sha1(f"{text}{datetime.now().isoformat()}".encode()).hexdigest()[:6]
-    _append(path or QUESTIONS_FILE, {"qid": qid, "question": text, "about": about,
+    _append(path or QUESTIONS_FILE, {"qid": qid, "question": text, "about": about, "options": options or [],
                                      "asked": datetime.now().strftime("%Y-%m-%d %H:%M")})
     return qid
+
+
+def find_question(qid: str, path: Path | None = None) -> dict | None:
+    for row in _read_jsonl(path or QUESTIONS_FILE):
+        if row.get("qid") == qid:
+            return row
+    return None
 
 
 def record_decision(branch: str, decision: str, path: Path | None = None) -> None:

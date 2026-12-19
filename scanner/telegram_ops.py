@@ -274,6 +274,9 @@ def _on_callback(action: str, arg: str) -> str:
         subprocess.Popen(["/home/ubuntu/kestrel-dev/deploy/approve_feedback.sh", arg],
                          stdout=open("/tmp/kestrel-approve.log", "ab"), stderr=subprocess.STDOUT, start_new_session=True)
         return f"Approved {arg}. Merging, testing and restarting now. I'll message you when it's live."
+    if action == "fbq":                               # tap an option on a feedback question
+        from core import feedback_choice
+        return feedback_choice.handle_tap(arg)
     if action == "test":
         return "Test only. Nothing was placed. Real proposals arrive with the same buttons."
     order_mgr = _ctx["order_mgr"]() if callable(_ctx["order_mgr"]) else _ctx["order_mgr"]
@@ -451,6 +454,12 @@ def _poll(bot: _Bot) -> None:
                         continue
                     if not text and not msg.get("voice"):   # stickers, files and other media without text: nothing to do
                         continue
+                    if msg.get("text") and not msg["text"].startswith("/") and not feedback.is_feedback(msg):
+                        from core import feedback_choice
+                        typed = feedback_choice.take_typed(msg["text"])   # answer to "Type my own", if waiting
+                        if typed:
+                            bot.send(typed, silent=True)
+                            continue
                     if feedback.is_feedback(msg):   # #feedback text or a voice note, saved for the feedback agent
                         threading.Thread(target=feedback.handle,
                                          args=(msg, bot.token, lambda t, silent: bot.send(t, silent=silent),

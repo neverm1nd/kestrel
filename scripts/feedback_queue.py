@@ -1,7 +1,9 @@
 """CLI for the feedback agent. Usage:
   feedback_queue.py list                 print unprocessed feedback as JSON lines
   feedback_queue.py mark ID [ID ...]     mark entries handled
-  feedback_queue.py ask ABOUT QUESTION   record a question; prints its qid
+  feedback_queue.py ask ABOUT QUESTION [--option "label" ...]
+                                         record a question; with options, send it to Telegram with tap buttons
+                                         (1, 2, 3..., Done, Type my own) and print its qid
   feedback_queue.py notify TEXT [--button "label|callback_data" ...]   queue a message for the owner's Telegram
 """
 from __future__ import annotations
@@ -36,7 +38,13 @@ def main() -> int:
                 i += 1
         print(outbox.enqueue(sys.argv[2], buttons))
     elif cmd == "ask" and len(sys.argv) >= 4:
-        print(q.add_question(sys.argv[3], sys.argv[2]))
+        from core import feedback_choice
+        args = sys.argv[4:]
+        options = [args[i + 1] for i in range(len(args) - 1) if args[i] == "--option"]
+        if options:
+            print(feedback_choice.ask(sys.argv[2], sys.argv[3], options))
+        else:
+            print(q.add_question(sys.argv[3], sys.argv[2]))
     else:
         print(__doc__); return 2
     return 0

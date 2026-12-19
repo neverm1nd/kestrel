@@ -436,7 +436,7 @@ def _poll(bot: _Bot) -> None:
                     if msg.get("photo") and not feedback.is_feedback(msg):
                         bot.send("Photos are not saved. Send text starting with #feedback, or a voice note.", silent=True)
                         continue
-                    if not text:                    # stickers, files and other media without text: nothing to do
+                    if not text and not msg.get("voice"):   # stickers, files and other media without text: nothing to do
                         continue
                     if feedback.is_feedback(msg):   # #feedback text or a voice note, saved for the feedback agent
                         threading.Thread(target=feedback.handle,

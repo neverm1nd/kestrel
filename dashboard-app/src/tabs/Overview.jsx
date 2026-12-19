@@ -67,6 +67,17 @@ function vwapLine(v) {
 
 export default function Overview({ onNavigate }) {
   const [now, setNow] = useState(() => new Date());
+  // Command Center collapse: hides everything below the headline panel. Remembered on the device.
+  const [cmdCollapsed, setCmdCollapsed] = useState(() => {
+    try { return localStorage.getItem('kestrel.commandCenter.collapsed') === '1'; } catch { return false; }
+  });
+  function toggleCmd() {
+    setCmdCollapsed((c) => {
+      const next = !c;
+      try { localStorage.setItem('kestrel.commandCenter.collapsed', next ? '1' : '0'); } catch { /* keep in memory */ }
+      return next;
+    });
+  }
   const [snap, setSnap] = useState(null);
   const [view, setView] = useState(null); // Day Trend view, cached and live
   const [risk, setRisk] = useState(null);
@@ -198,7 +209,12 @@ export default function Overview({ onNavigate }) {
   const pendingLeft = (p) => (isNum(p.ttl_remaining_sec) ? p.ttl_remaining_sec - (now.getTime() - pendingAt) / 1000 : null);
 
   return (
-    <div className="overview">
+    <div className={`overview${cmdCollapsed ? ' cmd-collapsed' : ''}`}>
+      <div className="cmd-toggle-row">
+        <button type="button" className="btn" onClick={toggleCmd} aria-expanded={!cmdCollapsed}>
+          {cmdCollapsed ? 'Show Command Center' : 'Hide Command Center'}
+        </button>
+      </div>
       <MarketView canTrade={risk?.can_trade ?? null} />
       {/* 1. Top strip: four cards */}
       <div className="metric-grid">

@@ -953,3 +953,7 @@ input.input[placeholder^="Search"] { min-width: 14rem; }
   .input.date-select, .input.date-input { min-width: 0; width: 100%; }
   select.input, select.input.run-select { min-width: 0; width: 100%; }
 }
+
+/* Command Center collapse: keep the toggle row and the headline panel, hide the rest. */
+.overview .cmd-toggle-row { display: flex; justify-content: flex-end; }
+.overview.cmd-collapsed > :nth-child(n+3) { display: none; }

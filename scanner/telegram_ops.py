@@ -267,8 +267,8 @@ def _on_callback(action: str, arg: str) -> str:
             fq.record_decision(arg, "rejected")
             return f"Rejected {arg}. Nothing was deployed."
         now = now_ist().replace(tzinfo=None)
-        if fq.in_market_hours(now):
-            return "Market is open. Tap Approve again after 15:30 IST; nothing was deployed."
+        if not fq.deploy_allowed(now):
+            return "Approved, but changes go live only after midnight IST. Tap Approve again then; nothing was deployed."
         fq.record_decision(arg, "approved")
         import subprocess
         subprocess.Popen(["/home/ubuntu/kestrel-dev/deploy/approve_feedback.sh", arg],

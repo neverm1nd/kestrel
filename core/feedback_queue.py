@@ -64,6 +64,12 @@ def record_decision(branch: str, decision: str, path: Path | None = None) -> Non
                                      "at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
 
 
+def deploy_allowed(now: datetime) -> bool:
+    """Changes go live only after midnight IST and before pre-market (00:00 to 08:44). MCX trades until late
+    evening, so a restart in the evening could interrupt it."""
+    return now.hour * 60 + now.minute < 8 * 60 + 45
+
+
 def in_market_hours(now: datetime) -> bool:
-    """NSE/MCX session window the deploy step must avoid: weekdays 09:15 to 15:30 IST."""
+    """Kept for callers that ask about NSE hours only: weekdays 09:15 to 15:30 IST."""
     return now.weekday() < 5 and 9 * 60 + 15 <= now.hour * 60 + now.minute <= 15 * 60 + 30

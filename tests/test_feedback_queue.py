@@ -37,10 +37,11 @@ class Queue(unittest.TestCase):
             row = json.loads(path.read_text().splitlines()[0])
             self.assertEqual((row["kind"], row["ref"], row["text"]), ("answer", "ab12", "keep the stop at 2%"))
 
-    def test_market_hours_window(self):
-        self.assertTrue(fq.in_market_hours(datetime(2026, 12, 21, 10, 0)))     # Monday 10:00
-        self.assertFalse(fq.in_market_hours(datetime(2026, 12, 19, 10, 0)))    # Saturday
-        self.assertFalse(fq.in_market_hours(datetime(2026, 12, 21, 16, 0)))    # after close
+    def test_deploy_window_is_after_midnight_only(self):
+        self.assertTrue(fq.deploy_allowed(datetime(2026, 12, 22, 0, 5)))       # 00:05
+        self.assertTrue(fq.deploy_allowed(datetime(2026, 12, 22, 8, 44)))
+        self.assertFalse(fq.deploy_allowed(datetime(2026, 12, 21, 8, 45)))     # pre-market
+        self.assertFalse(fq.deploy_allowed(datetime(2026, 12, 21, 21, 0)))     # evening, MCX open
 
 
 if __name__ == "__main__":

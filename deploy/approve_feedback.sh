@@ -11,9 +11,9 @@ KEY=/home/ubuntu/.ssh/kestrel_push
 export GIT_SSH_COMMAND="ssh -i $KEY -o IdentitiesOnly=yes"
 notify() { sudo -n -u kestrel /opt/kestrel/venv/bin/python /opt/kestrel/systematic-trading/scripts/notify.py "$1" || true; }
 
-if [ "$(TZ=Asia/Kolkata date +%u)" -le 5 ]; then
-  hm=$(TZ=Asia/Kolkata date +%H%M)
-  if [ "$hm" -ge 0915 ] && [ "$hm" -le 1530 ]; then notify "Deploy of $BRANCH skipped: market is open."; exit 3; fi
+hm=$(TZ=Asia/Kolkata date +%H%M)
+if [ "$hm" -ge 0845 ]; then
+  notify "Deploy of $BRANCH skipped: changes go live only after midnight IST. Tap Approve again then."; exit 3
 fi
 
 cd "$AGENT" || { notify "Deploy of $BRANCH failed: agent clone missing."; exit 1; }

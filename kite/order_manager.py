@@ -370,18 +370,22 @@ class OrderManager:
         return None
 
     def _place_one(self, leg) -> bool:
+        kwargs = dict(
+            variety=self._kite.VARIETY_REGULAR,
+            exchange=leg.exchange,
+            tradingsymbol=leg.tradingsymbol,
+            transaction_type=leg.transaction_type,
+            quantity=leg.quantity,
+            order_type=leg.order_type,
+            price=leg.price if leg.order_type == "LIMIT" else None,
+            product=leg.product,
+            tag=leg.tag,
+        )
+        if leg.order_type == "MARKET":
+            # Kite requires market protection on API market orders. -1 = automatic protection set by the exchange rules.
+            kwargs["market_protection"] = -1
         try:
-            order_id = self._kite.place_order(
-                variety=self._kite.VARIETY_REGULAR,
-                exchange=leg.exchange,
-                tradingsymbol=leg.tradingsymbol,
-                transaction_type=leg.transaction_type,
-                quantity=leg.quantity,
-                order_type=leg.order_type,
-                price=leg.price if leg.order_type == "LIMIT" else None,
-                product=leg.product,
-                tag=leg.tag,
-            )
+            order_id = self._kite.place_order(**kwargs)
             leg.order_id = str(order_id)
             leg.kite_status = "OPEN"
             return True

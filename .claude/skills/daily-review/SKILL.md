@@ -39,12 +39,13 @@ Write `reports/daily-review/review-<date>.md`. Keep it under one page:
 
 ## Two reports, two times
 1. **Market review** (after NSE and BSE close, about 15:45 IST on trading days): the steps and the file above.
-   Telegram delivery is off until the user says yes. When on, send one short message: the net P&L, the
-   health line, and the path of the report file.
+   Telegram: send one short silent message (`scripts/send_review.py`, run by `deploy/run_review.sh`):
+   the first lines of the report, and the path of the full file.
 2. **Overall day report** (after MCX close, 00:15 IST, i.e. 20 minutes after close): covers the whole day
    across NSE, BSE and MCX. Close time comes from `scanner/sessions.py` (`mcx_close_min`), so it follows the
    US daylight-saving rule. Output: `reports/daily-review/overall-<date>.md`. The 00:15 run is for the trading
    day that just ended, so it uses that day's date.
+   Telegram: same silent summary as the market review.
    Its sections: total net P&L by exchange (`pnl_net` from the journal and `fo`/`mcx` from
    `data/account_pnl.json`), open positions at close, and the day's errors.
 

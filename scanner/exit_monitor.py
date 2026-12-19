@@ -320,6 +320,14 @@ def tick_once(kite, om, stream, notify, now=None) -> dict:
             trail_stop.tick(kite, om, notify, now, today, feed=feed)
         except Exception as e:
             logger.warning(f"Trailing stop on the live feed failed: {e}")
+    try:                                   # manual option positions: alert only, never an order
+        from scanner import manual_expiry as me
+        kestrel_syms = {l["tradingsymbol"] for p in props for l in p["legs"]}
+        groups = me.manual_groups(net, inst, kestrel_syms, today)
+        if groups:
+            me.run(groups, tok_spot, today, notify, _day["alerted"], cfg)
+    except Exception as e:
+        logger.warning(f"Manual position alerts failed: {e}")
     with _lock:
         _status.update(positions=rows_out, feed="live" if fresh else "no ticks", day_pnl=day_pnl,
                        auto_execute_exits=cfg["auto_execute_exits"], reason=None)

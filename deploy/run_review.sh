@@ -19,6 +19,8 @@ esac
   --disallowedTools "Edit,Bash(git push:*),Bash(git commit:*),Bash(systemctl:*),Bash(sudo:*)"
 REPORT="reports/daily-review/$([ "$KIND" = market ] && echo review || echo overall)-$DAY.md"
 if [ -f "$REPORT" ]; then
+  # HTML copy for the phone: reports/daily/<name>.html, served at /reports/file/<name>.html
+  sudo -n -u kestrel /opt/kestrel/venv/bin/python scripts/md_to_html.py "$REPORT" "reports/daily/$(basename "${REPORT%.md}").html" || true
   sudo -n -u kestrel /opt/kestrel/venv/bin/python scripts/send_review.py "$REPORT"
 else
   echo "no report at $REPORT; nothing sent" >&2

@@ -13,10 +13,20 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 
+PUBLIC_URL = "https://ip-172-26-11-98.tail066935.ts.net"  # Tailscale name of the dashboard (same as the app's default)
+
+
 def summary(report: Path) -> str:
     lines = [l.rstrip() for l in report.read_text(encoding="utf-8").splitlines() if l.strip()]
     head = lines[:12]
-    return "\n".join(head)[:3500] + f"\n\nFull report: {report}"
+    # the HTML version lives under reports/daily and is served at /reports/file/<name>
+    html_page = ROOT / "reports" / "daily" / f"{report.stem}.html"
+    if html_page.exists():
+        link = f"{PUBLIC_URL}/reports/file/{html_page.name}"
+        tail = f"\n\nFull report (Tailscale on): {link}"
+    else:
+        tail = f"\n\nFull report file: {report}"
+    return "\n".join(head)[:3500] + tail
 
 
 def main() -> int:

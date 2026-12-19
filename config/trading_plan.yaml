@@ -11,7 +11,7 @@
 account:
   broker: "zerodha"
   segment: "NFO"               # NSE F&O
-  capital_allocated: 500000    # Total capital for options trading (INR)
+  capital_allocated: 6000000   # Total capital for options trading (INR). Rs 60L, matches live Kite funds (about 59.9L on 2026-12-19)
   # NEVER risk more than this. The rest stays in savings.
 
 # ── Instruments ──────────────────────────────────────────────────

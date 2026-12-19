@@ -22,8 +22,12 @@ def get_mode(path: Path | None = None) -> str:
     return v if v in MODES else DEFAULT
 
 
+ALIASES = {"auto": "automated", "on": "automated", "off": "manual"}
+
+
 def set_mode(mode: str, path: Path | None = None) -> str:
     mode = (mode or "").strip().lower()
+    mode = ALIASES.get(mode, mode)
     if mode not in MODES:
         raise ValueError(f"mode must be one of {', '.join(MODES)}")
     p = path or MODE_FILE

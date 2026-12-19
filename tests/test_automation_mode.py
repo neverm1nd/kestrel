@@ -24,6 +24,14 @@ class Mode(unittest.TestCase):
             with self.assertRaises(ValueError):
                 am.set_mode("full send", p)
 
+    def test_aliases_auto_on_off(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "mode.txt"
+            self.assertEqual(am.set_mode("auto", p), "automated")
+            self.assertTrue(am.automated(p))
+            self.assertEqual(am.set_mode("off", p), "manual")
+            self.assertEqual(am.set_mode("on", p), "automated")
+
     def test_manual_mode_forces_paper_picks(self):
         from scanner import morning_picks
         with tempfile.TemporaryDirectory() as d, \

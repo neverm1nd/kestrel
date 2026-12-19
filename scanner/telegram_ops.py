@@ -261,11 +261,16 @@ def _in_background(fn, ack: str) -> str:
 
 
 def _on_callback(action: str, arg: str) -> str:
-    if action in ("fbapprove", "fbreject"):           # feedback change: Approve or Reject from the agent's message
+    if action == "fbreject":                          # step 1 of 2: _poll asks "Really reject?" with buttons
+        return f"Confirm the rejection of {arg}."
+    if action == "fbrejectyes":                       # step 2: the owner confirmed
         from core import feedback_queue as fq
-        if action == "fbreject":
-            fq.record_decision(arg, "rejected")
-            return f"Rejected {arg}. Nothing was deployed."
+        fq.record_decision(arg, "rejected")
+        return f"Rejected {arg}. Nothing was deployed."
+    if action == "fbrejectno":
+        return f"Kept {arg}. Approve or Reject when you're ready."
+    if action == "fbapprove":                         # feedback change: Approve from the agent's message
+        from core import feedback_queue as fq
         now = now_ist().replace(tzinfo=None)
         if not fq.deploy_allowed(now):
             return "Approved, but on weekdays changes go live only after midnight IST. Tap Approve again then; nothing was deployed."
@@ -448,7 +453,11 @@ def _poll(bot: _Bot) -> None:
                     reply = _on_callback(action, arg)
                     _log("out", "button_result", reply)
                     bot.call("answerCallbackQuery", {"callback_query_id": cq["id"], "text": reply[:180]}, timeout=10)
-                    bot.send(reply)
+                    if action == "fbreject":          # ask before rejecting, so one stray tap cannot reject a change
+                        bot.send(f"Really reject {arg}? Nothing will be deployed.",
+                                 [[["Yes, reject", f"fbrejectyes:{arg}"], ["No, keep it", f"fbrejectno:{arg}"]]])
+                    else:
+                        bot.send(reply)
                 elif "message" in up:
                     msg = up["message"]
                     if str(msg["chat"]["id"]) != bot.chat_id:

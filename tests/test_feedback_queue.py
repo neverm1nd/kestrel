@@ -46,3 +46,16 @@ class Queue(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Outbox(unittest.TestCase):
+    def test_enqueue_then_flush_sends_once(self):
+        from core import outbox
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "o.jsonl"
+            outbox.enqueue("hello", [[["Approve", "fbapprove:feedback/x"]]], path)
+            sent = []
+            self.assertEqual(outbox.flush(lambda t, rows: sent.append((t, rows)), path), 1)
+            self.assertEqual(outbox.flush(lambda t, rows: sent.append((t, rows)), path), 0)
+            self.assertEqual(sent[0][0], "hello")
+            self.assertEqual(sent[0][1][0][0]["callback_data"], "fbapprove:feedback/x")

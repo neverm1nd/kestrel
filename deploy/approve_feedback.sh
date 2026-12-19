@@ -9,7 +9,7 @@ AGENT=/home/ubuntu/kestrel-agent            # the clone the feedback agent works
 PY=/home/ubuntu/.venv-kestrel-test/bin/python
 KEY=/home/ubuntu/.ssh/kestrel_push
 export GIT_SSH_COMMAND="ssh -i $KEY -o IdentitiesOnly=yes"
-notify() { sudo -n -u kestrel /opt/kestrel/venv/bin/python /opt/kestrel/systematic-trading/scripts/notify.py "$1" || true; }
+notify() { KESTREL_DATA_DIR=/opt/kestrel/systematic-trading/data /home/ubuntu/.venv-kestrel-test/bin/python scripts/feedback_queue.py notify "$1" >/dev/null || true; }
 
 hm=$(TZ=Asia/Kolkata date +%H%M)
 if [ "$hm" -ge 0845 ]; then

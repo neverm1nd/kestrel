@@ -10,5 +10,5 @@ export GIT_SSH_COMMAND="ssh -i /home/ubuntu/.ssh/kestrel_push -o IdentitiesOnly=
 cd "$AGENT"
 git fetch -q origin && git checkout -q main && git reset -q --hard origin/main
 exec "$CLAUDE_BIN" -p "Run the feedback-agent skill now." \
-  --allowedTools "Read,Glob,Grep,Edit,Write,Bash(git status:*),Bash(git diff:*),Bash(git add:*),Bash(git commit:*),Bash(git checkout:*),Bash(git branch:*),Bash(git log:*),Bash(/home/ubuntu/.venv-kestrel-test/bin/python -m unittest:*),Bash(/home/ubuntu/.venv-kestrel-test/bin/python scripts/feedback_queue.py:*),Bash(sudo -n -u kestrel /opt/kestrel/venv/bin/python /opt/kestrel/systematic-trading/scripts/notify.py:*)" \
+  --allowedTools "Read,Glob,Grep,Edit,Write,Bash(git status:*),Bash(git diff:*),Bash(git add:*),Bash(git commit:*),Bash(git checkout:*),Bash(git branch:*),Bash(git log:*),Bash(/home/ubuntu/.venv-kestrel-test/bin/python -m unittest:*),Bash(/home/ubuntu/.venv-kestrel-test/bin/python scripts/feedback_queue.py:*),Bash(/home/ubuntu/.venv-kestrel-test/bin/python scripts/feedback_queue.py:*)" \
   --disallowedTools "Bash(git push:*),Bash(git merge:*),Bash(sudo:*),Bash(systemctl:*),Bash(rm -rf:*)"

@@ -17,7 +17,7 @@ merges, tests, pushes, deploys and restarts. You do none of that.
 3. For each item, decide:
    - **Clear and safe** (docs, dashboard text, a report or alert wording, a test): plan the change.
    - **Unclear**: ask one short question with `scripts/feedback_queue.py ask <id> "<question>"`, then send it on Telegram:
-     `sudo -n -u kestrel /opt/kestrel/venv/bin/python /opt/kestrel/systematic-trading/scripts/notify.py "Question about <id>: ...  Reply with #answer <qid> your answer."`
+     `/home/ubuntu/.venv-kestrel-test/bin/python scripts/feedback_queue.py notify "Question about <id>: ...  Reply with #answer <qid> your answer."`
      Do not guess. Mark the item unprocessed, so it is picked up again after the answer arrives.
    - **Touches trading, orders, Kite login, risk limits or the live state**: do not change code. Ask the owner first
      with the question above, and say why it's high-risk.
@@ -26,10 +26,10 @@ merges, tests, pushes, deploys and restarts. You do none of that.
    with a message that names the feedback. Never commit `data/`, `.env`, keys or reports. Never touch `/opt`.
 5. If the change alters a rule, a path or a glossary term, update `docs/feedback-agent-context.md` in the same commit.
 6. When the tests pass, ask for approval:
-   `sudo -n -u kestrel /opt/kestrel/venv/bin/python /opt/kestrel/systematic-trading/scripts/notify.py "Ready: <one-line summary>. Tests pass. Files: <list>." --button "Approve|fbapprove:feedback/<slug>" --button "Reject|fbreject:feedback/<slug>"`
+   `/home/ubuntu/.venv-kestrel-test/bin/python scripts/feedback_queue.py notify "Ready: <one-line summary>. Tests pass. Files: <list>." --button "Approve|fbapprove:feedback/<slug>" --button "Reject|fbreject:feedback/<slug>"`
 7. Mark every handled item: `scripts/feedback_queue.py mark <id> [<id> ...]`. Items you asked about stay unmarked.
 
 ## Rules
-- One branch per change. Keep changes small. Never merge, push, restart, or run sudo except the notify command above.
+- One branch per change. Keep changes small. Never merge, push, restart, or use sudo. Messages to the owner go through `scripts/feedback_queue.py notify`; the bot sends them.
 - Never place orders, call order endpoints, or read `.env`, keys or `data/` secrets.
 - Keep Telegram messages short: what you understood, what you changed, what you need from the owner.

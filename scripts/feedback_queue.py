@@ -2,6 +2,7 @@
   feedback_queue.py list                 print unprocessed feedback as JSON lines
   feedback_queue.py mark ID [ID ...]     mark entries handled
   feedback_queue.py ask ABOUT QUESTION   record a question; prints its qid
+  feedback_queue.py notify TEXT [--button "label|callback_data" ...]   queue a message for the owner's Telegram
 """
 from __future__ import annotations
 
@@ -23,6 +24,17 @@ def main() -> int:
     elif cmd == "mark":
         q.mark_processed(sys.argv[2:])
         print(f"marked {len(sys.argv) - 2}")
+    elif cmd == "notify" and len(sys.argv) >= 3:
+        from core import outbox
+        buttons, args, i = [], sys.argv[3:], 0
+        while i < len(args):
+            if args[i] == "--button" and i + 1 < len(args):
+                label, _, data = args[i + 1].partition("|")
+                buttons.append([[label, data]])
+                i += 2
+            else:
+                i += 1
+        print(outbox.enqueue(sys.argv[2], buttons))
     elif cmd == "ask" and len(sys.argv) >= 4:
         print(q.add_question(sys.argv[3], sys.argv[2]))
     else:

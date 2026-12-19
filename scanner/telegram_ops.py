@@ -648,6 +648,11 @@ def _watch(bot: _Bot) -> None:
         except Exception as e:
             logger.warning(f"Morning picks check: {e}")
         try:
+            from core import outbox
+            outbox.flush(lambda t, rows: bot.send(t, rows))   # messages the feedback agent and deploy script queued
+        except Exception as e:
+            logger.warning(f"Outbox: {e}")
+        try:
             import time as _time
             from core import risk_health
             n = now_ist()

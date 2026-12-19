@@ -166,6 +166,9 @@ def tick_once(kite, om, stream, notify, now=None) -> dict:
     if kite is None or om is None or stream is None or not in_market_hours(now):
         return dict(_status, reason="outside market hours or not connected")
     cfg = xr.load_config()
+    from core import automation_mode
+    if not automation_mode.automated():
+        cfg = dict(cfg, auto_execute_exits=False)   # manual mode: alerts only; kill switch and square-off unchanged
     props = _open_props(om, today)
     inst = _instrument_rows(kite)
     net = _net_rows(kite)

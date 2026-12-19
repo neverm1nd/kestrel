@@ -463,6 +463,9 @@ def _spot_key(sym: str) -> str:
 def picks_mode() -> str:
     """automation.picks_mode: "paper" (default) = no order, no Approve button, tracked in the forward log;
     "live" = proposals with Approve."""
+    from core import automation_mode
+    if not automation_mode.automated():
+        return "paper"          # manual mode: no live picks, whatever the plan says
     v = str((tq.load_plan().get("automation") or {}).get("picks_mode", "paper")).lower()
     return "live" if v == "live" else "paper"
 

@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Runs the feedback agent after market close: reads new Telegram feedback, makes changes on a branch in the
+# agent clone, tests them, and asks the owner on Telegram. Nothing is merged or deployed here.
+set -euo pipefail
+CLAUDE_BIN="${CLAUDE_BIN:-/home/ubuntu/.local/bin/claude}"
+AGENT=/home/ubuntu/kestrel-agent
+export KESTREL_DATA_DIR=/opt/kestrel/systematic-trading/data   # the live feedback file and queue state
+export GIT_SSH_COMMAND="ssh -i /home/ubuntu/.ssh/kestrel_push -o IdentitiesOnly=yes"
+[ -d "$AGENT/.git" ] || git clone -q git@github.com:neverm1nd/kestrel.git "$AGENT"
+cd "$AGENT"
+git fetch -q origin && git checkout -q main && git reset -q --hard origin/main
+exec "$CLAUDE_BIN" -p "Run the feedback-agent skill now." \
+  --allowedTools "Read,Glob,Grep,Edit,Write,Bash(git status:*),Bash(git diff:*),Bash(git add:*),Bash(git commit:*),Bash(git checkout:*),Bash(git branch:*),Bash(git log:*),Bash(/home/ubuntu/.venv-kestrel-test/bin/python -m unittest:*),Bash(/home/ubuntu/.venv-kestrel-test/bin/python scripts/feedback_queue.py:*),Bash(sudo -n -u kestrel /opt/kestrel/venv/bin/python scripts/notify.py:*)" \
+  --disallowedTools "Bash(git push:*),Bash(git merge:*),Bash(sudo:*),Bash(systemctl:*),Bash(rm -rf:*)"

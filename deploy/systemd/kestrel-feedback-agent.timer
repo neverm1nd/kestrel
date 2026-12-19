@@ -1,0 +1,8 @@
+[Unit]
+Description=Kestrel feedback agent, weekdays 16:30 IST
+
+[Timer]
+OnCalendar=Mon..Fri 16:30 Asia/Kolkata
+
+[Install]
+WantedBy=timers.target

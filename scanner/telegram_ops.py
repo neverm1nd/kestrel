@@ -261,6 +261,19 @@ def _in_background(fn, ack: str) -> str:
 
 
 def _on_callback(action: str, arg: str) -> str:
+    if action in ("fbapprove", "fbreject"):           # feedback change: Approve or Reject from the agent's message
+        from core import feedback_queue as fq
+        if action == "fbreject":
+            fq.record_decision(arg, "rejected")
+            return f"Rejected {arg}. Nothing was deployed."
+        now = now_ist().replace(tzinfo=None)
+        if fq.in_market_hours(now):
+            return "Market is open. Tap Approve again after 15:30 IST; nothing was deployed."
+        fq.record_decision(arg, "approved")
+        import subprocess
+        subprocess.Popen(["/home/ubuntu/kestrel-dev/deploy/approve_feedback.sh", arg],
+                         stdout=open("/tmp/kestrel-approve.log", "ab"), stderr=subprocess.STDOUT, start_new_session=True)
+        return f"Approved {arg}. Merging, testing and restarting now. I'll message you when it's live."
     if action == "test":
         return "Test only. Nothing was placed. Real proposals arrive with the same buttons."
     order_mgr = _ctx["order_mgr"]() if callable(_ctx["order_mgr"]) else _ctx["order_mgr"]

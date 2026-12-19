@@ -1,0 +1,7 @@
+[Unit]
+Description=Kestrel feedback agent (after close; asks before any deploy)
+
+[Service]
+Type=oneshot
+User=ubuntu
+ExecStart=/home/ubuntu/kestrel-dev/deploy/run_feedback_agent.sh

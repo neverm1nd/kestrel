@@ -14,7 +14,8 @@ from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-FEEDBACK_FILE = ROOT / "data" / "feedback.jsonl"
+DATA_DIR = Path(os.getenv("KESTREL_DATA_DIR") or (ROOT / "data"))   # the agent points this at the live data
+FEEDBACK_FILE = DATA_DIR / "feedback.jsonl"
 TAG = "#feedback"
 GEMINI_MODEL = "gemini-2.5-flash"   # check Google's current model list if this stops working
 _PROMPT = "Transcribe this audio exactly as spoken. Reply with the transcript only, no comments."
@@ -40,10 +41,14 @@ def transcribe(audio: bytes, mime: str, api_key: str, timeout: int = 60) -> str:
     return data["candidates"][0]["content"]["parts"][0]["text"].strip()
 
 
+ANSWER_TAG = "#answer"
+
+
 def is_feedback(msg: dict) -> bool:
     if msg.get("voice"):
         return True
-    return (msg.get("text") or "").strip().lower().startswith(TAG)
+    t = (msg.get("text") or "").strip().lower()
+    return t.startswith(TAG) or t.startswith(ANSWER_TAG)
 
 
 def handle(msg: dict, token: str, send, positions_text, path: Path | None = None) -> None:
@@ -69,9 +74,16 @@ def _handle(msg: dict, token: str, send, positions_text, path: Path | None = Non
             send(f"Feedback voice note not saved: {e}", False)
             return
     else:
-        text = (msg.get("text") or "").strip()[len(TAG):].strip()
+        raw = (msg.get("text") or "").strip()
+        if raw.lower().startswith(ANSWER_TAG):      # "#answer <qid> text": reply to a question from the agent
+            parts = raw[len(ANSWER_TAG):].strip().split(maxsplit=1)
+            qid, body = (parts[0], parts[1]) if len(parts) == 2 else ("", "")
+            save({"time": now, "kind": "answer", "ref": qid, "text": body, "source": "text"}, path)
+            send(f"Saved answer to question {qid or '?'}: {body[:300]}", True)
+            return
+        text = raw[len(TAG):].strip()
         source = "text"
-    save({"time": now, "source": source, "text": text, "positions": positions}, path)
+    save({"time": now, "kind": "feedback", "source": source, "text": text, "positions": positions}, path)
     send(f"Saved feedback ({source}): {text[:300]}", True)
 
 

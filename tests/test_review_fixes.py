@@ -155,6 +155,9 @@ class RiskNumbers(unittest.TestCase):
         rm._capital, rm._risk = 500000, {}
         rm._init_db()
         rm.live_pnl_provider = lambda: -1000.0
+        # isolate from the live account ledger and value file
+        rm.ledger_path = db.parent / "no_ledger.json"
+        rm.value_path = db.parent / "no_value.json"
         return rm
 
     def add(self, db, tid, pnl, exit_ts, status="exited"):
@@ -499,8 +502,11 @@ class OneTapLogin(unittest.TestCase):
 class ApiGuard(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        from unittest import mock
         from fastapi.testclient import TestClient
-        import app
+        # the live .env is not needed for these route checks; skip loading it
+        with mock.patch("dotenv.main.DotEnv.dict", return_value={}):
+            import app
         cls.client = TestClient(app.app)
 
     def test_state_change_needs_client_header(self):

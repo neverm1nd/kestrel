@@ -59,7 +59,7 @@ class StructureTests(unittest.TestCase):
         self.assertIsNotNone(st)
         self.assertEqual(len(st["legs"]), 4)
         self.assertEqual(st["risk_per_lot"], round((st["width"] - st["credit"]) * LOT, 2))
-        self.assertLessEqual(st["risk_per_lot"], ee.MAX_LOSS_PER_LOT)
+        self.assertLessEqual(st["risk_per_lot"], ee._cap())
 
     def test_unknown_kind_returns_none(self):
         self.assertIsNone(ee.pick_structure("straddle", call_rows(), put_rows(), SPOT, STEP, LOT))
@@ -80,7 +80,7 @@ class DecideTests(unittest.TestCase):
     def test_all_pass_suggests_within_cap(self):
         r = ee.decide(ctx(self.st))
         self.assertEqual(r["verdict"], "SUGGEST")
-        self.assertLessEqual(r["max_loss_inr"], ee.MAX_LOSS_PER_LOT)
+        self.assertLessEqual(r["max_loss_inr"], ee._cap())
 
     def test_no_regime_is_no_trade(self):
         r = ee.decide(ctx(None, None))
@@ -565,3 +565,12 @@ class BreachFlowTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LossCapFromCapital(unittest.TestCase):
+    def test_cap_is_half_a_percent_of_plan_capital(self):
+        from unittest import mock
+        with mock.patch("scanner.trade_quality.load_plan", return_value={"account": {"capital_allocated": 6000000}}):
+            self.assertAlmostEqual(ee._cap(), 30000.0)
+        with mock.patch("scanner.trade_quality.load_plan", return_value={"account": {}}):
+            self.assertEqual(ee._cap(), ee.MAX_LOSS_PER_LOT)

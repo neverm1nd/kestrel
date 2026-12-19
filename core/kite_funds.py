@@ -109,9 +109,22 @@ def margin_ok(available: float | None, required: float, buffer: float = MARGIN_B
     return True, ""
 
 
+# Several callers (exit monitor every 5 s, risk checks, dashboard) ask for the same figure. Each fetch is three
+# Kite calls, and Kite rate-limits them. A short cache lets them share one read.
+FETCH_TTL_SEC = 10.0
+_cache: dict = {"at": 0.0, "kite_id": None, "view": None}
+
+
 def fetch(kite) -> dict:
-    """Reads Kite and builds the shared view."""
-    return build(kite.margins() or {}, kite.positions() or {}, kite.orders() or [])
+    """Reads Kite and builds the shared view. Reuses a read from the last FETCH_TTL_SEC seconds."""
+    import time
+    now = time.monotonic()
+    if (_cache["view"] is not None and _cache["kite_id"] == id(kite)
+            and now - _cache["at"] < FETCH_TTL_SEC):
+        return _cache["view"]
+    view = build(kite.margins() or {}, kite.positions() or {}, kite.orders() or [])
+    _cache.update(at=now, kite_id=id(kite), view=view)
+    return view
 
 
 def intraday_mtm(kite) -> float:

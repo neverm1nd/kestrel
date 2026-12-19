@@ -365,7 +365,7 @@ export default function DayTrend() {
 
   return (
     <div className="stack">
-      <MarketView />
+      <MarketView hideHeadline />
       {catalyst?.high_event_risk && (
         <Panel title="Event risk">
           <div>

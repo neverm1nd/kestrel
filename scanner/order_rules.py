@@ -115,3 +115,15 @@ def slice_batches(qty: int, freeze: int | None) -> list[int]:
         return [qty]
     full, rest = divmod(qty, freeze)
     return [freeze] * full + ([rest] if rest else [])
+
+
+def spread_cost_ok(spread_cost_inr: float, max_profit_inr: float, budget_pct: float) -> tuple[bool, str]:
+    """Round-trip spread cost (entry and exit, all legs) against the planned profit. Blocks the trade when the
+    cost takes more than budget_pct of the profit. Statutory charges are reported separately, not counted here."""
+    if max_profit_inr <= 0:
+        return False, "no planned profit to measure the spread cost against"
+    cap = max_profit_inr * budget_pct / 100.0
+    if spread_cost_inr > cap:
+        return False, (f"spread cost Rs {spread_cost_inr:,.0f} is over {budget_pct:g}% of the planned profit "
+                       f"(Rs {max_profit_inr:,.0f}, limit Rs {cap:,.0f})")
+    return True, ""

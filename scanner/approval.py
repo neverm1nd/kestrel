@@ -161,10 +161,14 @@ def approve(order_mgr, kite, pid: str, style: str = "limit", emotion: str = "cal
 
 
 def _spread_block(kite, prop) -> str | None:
-    """The max-spread guard: the first leg whose book is too wide or one-sided, or None when all pass."""
-    from scanner import exit_rules
+    """The max-spread guard: the first leg whose book is too wide or one-sided, or None when all pass.
+    Then the cost gate: the round-trip spread (entry and exit, all legs) must stay within
+    max_spread.cost_pct_of_profit of the planned profit."""
+    from scanner import exit_rules, order_rules
+    from scanner import trade_quality as tq
     if kite is None:
         return "Kite is not connected, so the order book cannot be checked."
+    spread_cost = 0.0
     for leg in prop.legs:
         key = f"{leg.exchange}:{leg.tradingsymbol}"
         try:
@@ -177,4 +181,10 @@ def _spread_block(kite, prop) -> str | None:
         ok, why = exit_rules.spread_guard(bid, ask, float(q.get("last_price") or 0) or None)
         if not ok:
             return f"{key}: {why}."
+        if ask > bid > 0:
+            spread_cost += (ask - bid) * float(leg.quantity)     # half paid entering, half exiting
+    budget = float(((tq.load_plan().get("max_spread") or {}).get("cost_pct_of_profit", 20)))
+    ok, why = order_rules.spread_cost_ok(spread_cost, float(getattr(prop, "max_profit_inr", 0) or 0), budget)
+    if not ok:
+        return why + ". Nothing was placed."
     return None

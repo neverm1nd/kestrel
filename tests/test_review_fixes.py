@@ -278,7 +278,9 @@ class Invalidation(unittest.TestCase):
 class Approval(unittest.TestCase):
     def om(self, age_sec):
         calls = []
-        prop = SimpleNamespace(proposal_id="p", status=OrderStatus.PENDING, legs=[],
+        prop = SimpleNamespace(proposal_id="p", status=OrderStatus.PENDING, legs=[], strategy="x",
+                               underlying="NIFTY", spot_at_entry=100.0,
+                               expiry=(datetime.now().date() + timedelta(days=30)).isoformat(),
                                timestamp=(datetime.now() - timedelta(seconds=age_sec)).isoformat())
 
         def execute(pid, emotion="calm"):
@@ -292,7 +294,8 @@ class Approval(unittest.TestCase):
     def test_stale_proposal_refused(self):
         from scanner import approval
         om, calls, prop = self.om(1000)
-        out = approval.approve(om, None, "p", ttl_sec=900)
+        with mock.patch("scanner.order_rules.in_execution_window", return_value=True):
+            out = approval.approve(om, None, "p", ttl_sec=900)
         self.assertFalse(out["ok"])
         self.assertEqual(calls, [])
         self.assertEqual(prop.status, OrderStatus.REJECTED)
@@ -300,7 +303,10 @@ class Approval(unittest.TestCase):
     def test_fresh_proposal_placed(self):
         from scanner import approval
         om, calls, _ = self.om(10)
-        with mock.patch("scanner.morning_picks.is_pick", return_value=False):
+        with mock.patch("scanner.morning_picks.is_pick", return_value=False), \
+                mock.patch("scanner.order_rules.in_execution_window", return_value=True), \
+                mock.patch("scanner.approval._spot_now", return_value=100.0), \
+                mock.patch("scanner.approval._spread_block", return_value=None):
             out = approval.approve(om, None, "p", ttl_sec=900)
         self.assertTrue(out["ok"])
         self.assertEqual(calls, ["p"])

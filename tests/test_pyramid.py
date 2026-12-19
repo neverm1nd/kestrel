@@ -54,7 +54,9 @@ class SizeCommand(unittest.TestCase):
         kite.ltp.return_value = {"NFO:NIFTY26D0926000CE": {"last_price": 120.0}}
         with mock.patch("core.account_pnl.account_value", return_value=5876678.0), \
                 mock.patch("scanner.position_guard._instrument_map", return_value=INST), \
-                mock.patch("scanner.trade_quality.load_plan", return_value={"risk": {"max_position_risk_pct": 0.5}}):
+                mock.patch("scanner.trade_quality.load_plan", return_value={"risk": {"max_position_risk_pct": 0.5}}), \
+                mock.patch.object(sc, "date") as fake_date:
+            fake_date.today.return_value = date(2026, 12, 7)
             out = sc.run(kite, "/size nifty 26000 ce buy stop 90")
         self.assertIn("full size 15 lots", out)
         self.assertIn("2) At 150: move all stops to 120, add 4", out)

@@ -326,6 +326,6 @@ exits:
     tier2_short_delta: 0.40        # exit trigger: |delta| of a short leg
   max_spread:                      # blocks an approval while the book is too wide
     pct_of_mid: 1.5
-    cost_pct_of_profit: 20         # round-trip spread (entry + exit, all legs) may not exceed this % of the planned profit
+    cost_pct_of_profit: 20         # round-trip cost (spread + statutory charges, all legs) may not exceed this % of the planned profit
     abs_inr: 2.50
     abs_below_price: 150           # the absolute limit applies to options priced under this

@@ -21,8 +21,8 @@ class Pure(unittest.TestCase):
 
 class Integration(unittest.TestCase):
     def legs(self):
-        return [SimpleNamespace(exchange="NFO", tradingsymbol="BANKNIFTY26DEC63000PE", quantity=25),
-                SimpleNamespace(exchange="NFO", tradingsymbol="BANKNIFTY26DEC62800PE", quantity=25)]
+        return [SimpleNamespace(exchange="NFO", tradingsymbol="BANKNIFTY26DEC63000PE", quantity=25, transaction_type="SELL"),
+                SimpleNamespace(exchange="NFO", tradingsymbol="BANKNIFTY26DEC62800PE", quantity=25, transaction_type="BUY")]
 
     def kite(self, bid_ask):
         class K:
@@ -45,14 +45,15 @@ class Integration(unittest.TestCase):
             return approval._spread_block(self.kite(bid_ask), prop)
 
     def test_tight_book_passes(self):
-        # spreads of Rs 1 on 25 units per leg: cost Rs 50, profit Rs 1000 -> 5%
+        # spreads of Rs 1 on 25 units per leg: spread Rs 50 plus charges of about Rs 110, profit Rs 1000 -> about 16%
         quotes = {"NFO:BANKNIFTY26DEC63000PE": (100, 101), "NFO:BANKNIFTY26DEC62800PE": (80, 81)}
         self.assertIsNone(self.run_block(quotes, 1000))
 
     def test_wide_book_against_small_profit_blocks(self):
-        # spreads of Rs 4 on 25 units per leg: cost Rs 200, profit Rs 500 -> 40%
+        # spreads of Rs 4 on 25 units per leg: spread Rs 200 plus charges, profit Rs 500 -> over 60%
         quotes = {"NFO:BANKNIFTY26DEC63000PE": (100, 104), "NFO:BANKNIFTY26DEC62800PE": (80, 84)}
         msg = self.run_block(quotes, 500)
         self.assertIsNotNone(msg)
         self.assertIn("over 20%", msg)
+        self.assertIn("round-trip cost", msg)
         self.assertIn("Nothing was placed", msg)

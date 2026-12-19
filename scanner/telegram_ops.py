@@ -432,6 +432,12 @@ def _poll(bot: _Bot) -> None:
                     if ideas.wants(msg):
                         threading.Thread(target=_idea_bg, args=(bot, msg), daemon=True).start()
                         continue
+                    from core import feedback
+                    if feedback.is_feedback(msg):   # #feedback text or a voice note, saved for the feedback agent
+                        threading.Thread(target=feedback.handle,
+                                         args=(msg, bot.token, lambda t, silent: bot.send(t, silent=silent),
+                                               _positions_text), daemon=True).start()
+                        continue
                     if text == "/test":
                         bot.send(TEST_TEXT, TEST_BUTTONS)
                         continue

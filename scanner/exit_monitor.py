@@ -194,9 +194,12 @@ def tick_once(kite, om, stream, notify, now=None) -> dict:
     # Kill switch: intraday MTM across the account.
     day_pnl = None
     try:
-        from core import kite_funds
+        from core import kite_funds, risk_health
         day_pnl = kite_funds.intraday_mtm(kite)
+        risk_health.record_ok(time.time())
     except Exception as e:
+        from core import risk_health
+        risk_health.record_fail(e)
         logger.warning(f"Kill switch P&L not read: {e}")
     if kill_switch_action(day_pnl, cfg, _day["kill_done"]):
         _day["kill_done"] = True

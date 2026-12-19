@@ -681,12 +681,17 @@ class RiskManager:
     # ── Database Helpers ─────────────────────────────────────────
 
     def _get_daily_pnl(self) -> float:
+        import time
+        from core import risk_health
         if self.live_pnl_provider:
             try:
                 live = self.live_pnl_provider()
                 if live is not None:
+                    risk_health.record_ok(time.time())
                     return float(live)
+                risk_health.record_fail("Kite not connected")
             except Exception as e:
+                risk_health.record_fail(e)
                 logger.warning(f"Live P&L unavailable, using journal: {e}")
         today = datetime.now().strftime("%Y-%m-%d")
         conn = db_connect(DB_PATH)

@@ -624,6 +624,14 @@ def _watch(bot: _Bot) -> None:
         except Exception as e:
             logger.warning(f"Morning picks check: {e}")
         try:
+            import time as _time
+            from core import risk_health
+            n = now_ist()
+            in_hours = n.weekday() < 5 and 9 * 60 + 15 <= n.hour * 60 + n.minute <= 15 * 60 + 30
+            risk_health.tick(_time.time(), in_hours, lambda t, silent: send_alert(t, silent=silent))
+        except Exception as e:
+            logger.warning(f"Risk health check: {e}")
+        try:
             from core import journal_sync
             now = now_ist()
             jn = _ctx.get("journal")

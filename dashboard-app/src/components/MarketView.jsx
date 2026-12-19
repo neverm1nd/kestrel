@@ -47,15 +47,18 @@ export default function MarketView({ canTrade = null, hideHeadline = false }) {
     );
   }
   const n = plainEnglish(view, canTrade);
-  const toggleBtn = (
-    <button type="button" className="btn ghost" onClick={toggle} aria-expanded={!collapsed}>
-      {collapsed ? 'Show detail' : 'Hide detail'}
+  // On the Market Bias screen there is no headline to keep, so collapsing would leave an empty panel: no toggle there.
+  const canCollapse = !hideHeadline;
+  const isCollapsed = canCollapse && collapsed;
+  const toggleBtn = canCollapse ? (
+    <button type="button" className="btn ghost" onClick={toggle} aria-expanded={!isCollapsed}>
+      {isCollapsed ? 'Show detail' : 'Hide detail'}
     </button>
-  );
+  ) : null;
   return (
     <Panel title={title} actions={toggleBtn}>
       {!hideHeadline && <div className={`mv-headline ${n.tone}`}>{n.headline}</div>}
-      {!collapsed && n.sections.map((s) => (
+      {!isCollapsed && n.sections.map((s) => (
         <div key={s.key} className="mv-section">
           <div className="mv-title">{s.title}</div>
           {s.lines.map((l, i) => <p key={i} className="mv-line">{l}</p>)}

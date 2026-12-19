@@ -68,3 +68,28 @@ def explain_rejection(rows: list[dict], spot: float, vix_pct: float, minutes_to_
         return (f"no strike {MOVE_MIN_SIGMA:.1f} to {MOVE_MAX_SIGMA:.1f} sigma from spot "
                 f"(one sigma is {sigma_move:.0f} points)")
     return "no strike passes both bands together"
+
+
+def shadow_report(short_legs: list[dict], spot: float, vix_pct: float | None,
+                  minutes_to_expiry: float) -> dict:
+    """Would the new delta and move rules pass for each short leg? Record only; never blocks a trade.
+
+    short_legs: dicts with strike, is_call, and iv (percent, from the option chain) for each SHORT leg.
+    """
+    from scanner.position_risk import delta_bs
+
+    sigma_move = expected_move(spot, vix_pct, minutes_to_expiry) if vix_pct else None
+    t_years = minutes_to_expiry / MINUTES_PER_YEAR if minutes_to_expiry > 0 else 0.0
+    legs = []
+    for leg in short_legs:
+        d = delta_bs(spot, leg["strike"], t_years, leg.get("iv"), leg["is_call"])
+        abs_d = abs(d) if d is not None else None
+        legs.append({
+            "strike": leg["strike"],
+            "abs_delta": round(abs_d, 4) if abs_d is not None else None,
+            "delta_ok": in_delta_band(abs_d),
+            "move_ok": in_move_band(leg["strike"], spot, sigma_move, leg["is_call"]),
+        })
+    would_pass = bool(legs) and all(l["delta_ok"] and l["move_ok"] for l in legs)
+    return {"would_pass": would_pass, "one_sigma_points": round(sigma_move, 1) if sigma_move else None,
+            "legs": legs}

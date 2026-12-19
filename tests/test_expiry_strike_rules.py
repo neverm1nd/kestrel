@@ -59,3 +59,20 @@ class Select(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Shadow(unittest.TestCase):
+    def test_reports_each_short_leg_without_blocking(self):
+        legs = [{"strike": 22200, "is_call": True, "iv": 15.0}]
+        rep = r.shadow_report(legs, 22000, 15, 1440)
+        self.assertEqual(len(rep["legs"]), 1)
+        self.assertIn("would_pass", rep)
+        self.assertIsNotNone(rep["legs"][0]["abs_delta"])
+
+    def test_missing_iv_is_reported_as_not_passing(self):
+        rep = r.shadow_report([{"strike": 22200, "is_call": True, "iv": None}], 22000, 15, 1440)
+        self.assertFalse(rep["would_pass"])
+        self.assertIsNone(rep["legs"][0]["abs_delta"])
+
+    def test_empty_legs_do_not_pass(self):
+        self.assertFalse(r.shadow_report([], 22000, 15, 1440)["would_pass"])

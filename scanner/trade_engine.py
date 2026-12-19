@@ -566,6 +566,22 @@ def _suggest_expiry(kite, order_mgr, risk, name: str, expiry: date, chain: dict,
     result.update(underlying=name, expiry=expiry.isoformat(), expiry_mode=True,
                   order_style=order_style,
                   inputs={k: v for k, v in ctx.items() if k not in ("structure", "regime")})
+    # Shadow check only: records whether the delta and move rules would pass. It never changes the verdict.
+    try:
+        from scanner import expiry_strike_rules as ss
+        if structure:
+            shorts = []
+            for leg in structure["legs"]:
+                if leg["action"] != "SELL":
+                    continue
+                row = next((r for r in chain["rows"] if r["strike"] == leg["strike"]), None) or {}
+                side_key = "call" if leg["side"] == "CE" else "put"
+                shorts.append({"strike": leg["strike"], "is_call": leg["side"] == "CE",
+                               "iv": (row.get(side_key) or {}).get("iv")})
+            mins_left = (expiry - today_ist()).days * 1440 + (ee.ENTRY_END_MIN - (now.hour * 60 + now.minute))
+            result["delta_rule_shadow"] = ss.shadow_report(shorts, chain["spot"], vix, max(mins_left, 0))
+    except Exception as e:  # never let the shadow check break the decision
+        logger.warning(f"delta rule shadow check failed: {e}")
     if result["verdict"] != "SUGGEST":
         return result
 

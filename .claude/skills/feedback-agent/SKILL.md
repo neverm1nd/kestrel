@@ -32,6 +32,7 @@ merges, tests, pushes, deploys and restarts. You do none of that.
 7. Mark every handled item: `scripts/feedback_queue.py mark <id> [<id> ...]`. Items you asked about stay unmarked.
 
 ## Rules
+- If a command is refused or needs approval, stop at once. Send the owner one short message with `scripts/feedback_queue.py notify` saying what was blocked, and leave the item unmarked. Do not work around the block, and do not edit `main`.
 - One branch per change. Keep changes small. Never merge, push, restart, or use sudo. Messages to the owner go through `scripts/feedback_queue.py notify`; the bot sends them.
 - Never place orders, call order endpoints, or read `.env`, keys or `data/` secrets.
 - Keep Telegram messages short: what you understood, what you changed, what you need from the owner.

@@ -10,6 +10,13 @@ export GIT_SSH_COMMAND="ssh -i /home/ubuntu/.ssh/kestrel_push -o IdentitiesOnly=
 [ -d "$AGENT/.git" ] || git clone -q git@github.com:neverm1nd/kestrel.git "$AGENT"
 cd "$AGENT"
 git fetch -q origin && git checkout -q main && git reset -q --hard origin/main
-exec "$CLAUDE_BIN" -p "Run the feedback-agent skill now." \
-  --allowedTools "Read,Glob,Grep,Edit,Write,Bash(git status:*),Bash(git diff:*),Bash(git add:*),Bash(git commit:*),Bash(git checkout:*),Bash(git branch:*),Bash(git log:*),Bash(/home/ubuntu/.venv-kestrel-test/bin/python -m unittest:*),Bash(/home/ubuntu/.venv-kestrel-test/bin/python scripts/feedback_queue.py:*),Bash(/home/ubuntu/.venv-kestrel-test/bin/python scripts/feedback_queue.py:*)" \
-  --disallowedTools "Bash(git push:*),Bash(git merge:*),Bash(sudo:*),Bash(systemctl:*),Bash(rm -rf:*)"
+rc=0
+"$CLAUDE_BIN" -p "Run the feedback-agent skill now." \
+  --allowedTools "Read,Glob,Grep,Edit,Write,Bash(git status:*),Bash(git diff:*),Bash(git add:*),Bash(git commit:*),Bash(git checkout:*),Bash(git branch:*),Bash(git log:*),Bash(git ls-files:*),Bash(git rev-parse:*),Bash(git show:*),Bash(/home/ubuntu/.venv-kestrel-test/bin/python -m unittest:*),Bash(/home/ubuntu/.venv-kestrel-test/bin/python scripts/feedback_queue.py:*),Bash(/home/ubuntu/.venv-kestrel-test/bin/python scripts/feedback_queue.py:*)" \
+  --disallowedTools "Bash(git push:*),Bash(git merge:*),Bash(sudo:*),Bash(systemctl:*),Bash(rm -rf:*)" || rc=$?
+# If the agent stopped early (a refused command, or any error), tell the owner instead of failing silently.
+if [ "$rc" -ne 0 ]; then
+  "/home/ubuntu/.venv-kestrel-test/bin/python" scripts/feedback_queue.py notify \
+    "Feedback agent stopped early (exit $rc). Your feedback is still waiting and will be retried at the next run."
+fi
+exit "$rc"

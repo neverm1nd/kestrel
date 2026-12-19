@@ -35,7 +35,18 @@ MAX_VIX = 20.0
 FINAL_REVIEW_MIN = 15 * 60 + 10   # one alert to close or hold; nothing is forced
 PROXIMITY_PCT = 0.3                # spot this close to a short strike = proximity risk
 HOLD_CAPTURE_FRACTION = 0.9        # hold to expiry once 90% of the credit is captured
-MAX_LOSS_PER_LOT = 5000.0
+MAX_LOSS_PER_LOT = 5000.0          # fallback only, if the plan's capital cannot be read
+LOSS_CAP_PCT_OF_CAPITAL = 0.5      # per structure, as a share of capital_allocated in config/trading_plan.yaml
+
+
+def _cap() -> float:
+    """Maximum loss per structure: LOSS_CAP_PCT_OF_CAPITAL of the plan's capital (Rs 60L gives about Rs 30,000)."""
+    try:
+        from scanner import trade_quality as tq
+        capital = float((tq.load_plan().get("account") or {}).get("capital_allocated") or 0)
+    except Exception:
+        capital = 0.0
+    return capital * LOSS_CAP_PCT_OF_CAPITAL / 100 if capital > 0 else MAX_LOSS_PER_LOT
 MIN_SHORT_DISTANCE_PCT = 0.5
 MIN_LEG_OI = 50_000
 MAX_LEG_SPREAD_PCT = 5.0
@@ -91,7 +102,7 @@ def _side_candidates(side: str, rows: list[dict], spot: float, step: float, lot:
 
 
 def _feasible(c: dict) -> bool:
-    return (c["risk_per_lot"] <= MAX_LOSS_PER_LOT and c["credit_ratio"] >= MIN_CREDIT_RATIO
+    return (c["risk_per_lot"] <= _cap() and c["credit_ratio"] >= MIN_CREDIT_RATIO
             and (c["short_ltp"] or 0) >= MIN_SHORT_PREMIUM)
 
 
@@ -138,7 +149,7 @@ def pick_structure(kind: str, call_rows: list[dict], put_rows: list[dict],
     bc = max(calls, key=lambda c: (c["credit_ratio"], c["short_oi"]))
     bp = max(puts, key=lambda c: (c["credit_ratio"], c["short_oi"]))
     st = _as_structure(kind, [bc, bp], lot)
-    if st["risk_per_lot"] > MAX_LOSS_PER_LOT or st["credit_ratio"] < MIN_CREDIT_RATIO:
+    if st["risk_per_lot"] > _cap() or st["credit_ratio"] < MIN_CREDIT_RATIO:
         return None
     return st
 
@@ -191,8 +202,8 @@ def entry_checks(ctx: dict) -> list[dict]:
                min(st["short_ltps"]) >= MIN_SHORT_PREMIUM, f"min {min(st['short_ltps'])}"),
         _check(f"Credit at least {MIN_CREDIT_RATIO * 100:.0f}% of widest wing",
                st["credit_ratio"] >= MIN_CREDIT_RATIO, f"{st['credit_ratio'] * 100:.0f}%"),
-        _check(f"Max loss per lot at most {MAX_LOSS_PER_LOT:,.0f}",
-               st["risk_per_lot"] <= MAX_LOSS_PER_LOT, f"{st['risk_per_lot']:,.0f}"),
+        _check(f"Max loss per structure at most {_cap():,.0f}",
+               st["risk_per_lot"] <= _cap(), f"{st['risk_per_lot']:,.0f}"),
     ]
     return checks
 
@@ -214,7 +225,7 @@ def decide(ctx: dict) -> dict:
     if failed:
         result.update(verdict="NO_TRADE", reason="Failed: " + "; ".join(failed))
         return result
-    lots = max(1, min(MAX_LOTS, math.floor(MAX_LOSS_PER_LOT / st["risk_per_lot"])))
+    lots = max(1, min(MAX_LOTS, math.floor(_cap() / st["risk_per_lot"])))
     qty = st["lot"] * lots
     result.update(
         verdict="SUGGEST",
@@ -248,7 +259,7 @@ def exit_decision(credit: float, debit_now: float, lot: int, lots: int, minutes_
     qty = lot * lots
     pnl = (credit - debit_now) * qty
     target = PROFIT_TARGET_FRACTION * credit * qty
-    stop = min(credit * qty, MAX_LOSS_PER_LOT * lots)
+    stop = min(credit * qty, _cap() * lots)
     captured = pnl / (credit * qty) if credit * qty else 0.0
 
     near = []

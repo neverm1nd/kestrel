@@ -32,8 +32,9 @@ from core.models import TradeEntry
 logger = logging.getLogger(__name__)
 STRATEGY = "Unclassified / Manual"
 SAME_TRADE_WINDOW_SEC = 300
-INGEST_EVERY_SEC = 300          # the orders call is not free: the sync reads Kite at most every 5 minutes
+INGEST_EVERY_SEC = 60           # one orders call a minute in market hours; a failed call retries next time
 _last_run = [0.0]
+_seen_orders: set[str] = set()   # order ids already written to the log this run
 _UNDERLYING = re.compile(r"^([A-Z&]+)")
 
 
@@ -193,6 +194,12 @@ def ingest(kite, journal, today: str, force: bool = False) -> list[str]:
         logger.warning(f"Manual trades not read from Kite: {e}")
         return []
     manual = [o for o in orders if not (o.get("tag") or "")]
+    for o in manual:   # every manual order shows in the log as soon as it is seen, open or closed
+        oid = str(o.get("order_id") or "")
+        if oid and oid not in _seen_orders:
+            _seen_orders.add(oid)
+            logger.info(f"Manual order seen: {o.get('tradingsymbol')} {o.get('transaction_type')} "
+                        f"qty {o.get('quantity')} filled {o.get('filled_quantity')} status {o.get('status')}")
     recorded = []
     for group in round_trips(manual):
         t = build_trade(group)

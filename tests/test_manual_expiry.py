@@ -47,3 +47,23 @@ class Alerts(unittest.TestCase):
         for c in notify.call_args_list:
             self.assertIn("Alert only", c.args[0])
             self.assertEqual(c.kwargs, {})          # no button argument
+
+
+class KillSwitchManual(unittest.TestCase):
+    def test_manual_rows_include_every_expiry_and_skip_kestrel(self):
+        net = {"NIFTY26DEC22000CE": {"quantity": -50, "exchange": "NFO", "product": "NRML"},
+               "NIFTY27JAN22000PE": {"quantity": 25, "exchange": "NFO", "product": "NRML"},
+               "NIFTY26DEC21000PE": {"quantity": -25, "exchange": "NFO", "product": "NRML"},
+               "NIFTYFUT": {"quantity": 25, "exchange": "NFO", "product": "NRML"}}
+        inst = {"NIFTY26DEC22000CE": inst_row("NIFTY26DEC22000CE"),
+                "NIFTY27JAN22000PE": inst_row("NIFTY27JAN22000PE", "PE", expiry=date(2027, 1, 28)),
+                "NIFTY26DEC21000PE": inst_row("NIFTY26DEC21000PE", "PE", 21000),
+                "NIFTYFUT": {"instrument_type": "FUT"}}
+        rows = me.manual_option_rows(net, inst, {"NIFTY26DEC21000PE"})
+        self.assertEqual(sorted(r["tradingsymbol"] for r in rows), ["NIFTY26DEC22000CE", "NIFTY27JAN22000PE"])
+
+    def test_close_legs_sell_longs_and_buy_back_shorts(self):
+        legs = me.close_legs_for([{"tradingsymbol": "A", "exchange": "NFO", "product": "NRML", "qty": -50},
+                                  {"tradingsymbol": "B", "exchange": "NFO", "product": "NRML", "qty": 25}])
+        self.assertEqual([(l["tradingsymbol"], l["transaction_type"], l["quantity"]) for l in legs],
+                         [("A", "BUY", 50), ("B", "SELL", 25)])

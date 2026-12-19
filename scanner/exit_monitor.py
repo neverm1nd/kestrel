@@ -210,6 +210,15 @@ def tick_once(kite, om, stream, notify, now=None) -> dict:
         for p in props:
             res = close_legs(kite, om, [dict(l) for l in p["legs"]], tag="KILL-SWITCH")
             closed.append(f"{p['proposal_id']}: {res['message']}")
+        try:                                     # manual option positions too (owner decision)
+            from scanner import manual_expiry as me
+            kestrel_syms = {l["tradingsymbol"] for p in props for l in p["legs"]}
+            manual = me.manual_option_rows(net, inst, kestrel_syms)
+            if manual:
+                res = close_legs(kite, om, me.close_legs_for(manual), tag="KILL-SWITCH")
+                closed.append(f"manual positions ({len(manual)}): {res['message']}")
+        except Exception as e:
+            closed.append(f"manual positions: not closed ({e}). Close them in the Kite app.")
         notify(f"KILL SWITCH · day P&L Rs {day_pnl:,.0f} reached the -Rs {cfg['kill_switch_daily_loss_inr']:,.0f} "
                "limit. Closing every open option position.\n" + "\n".join(closed) if closed else
                f"KILL SWITCH · day P&L Rs {day_pnl:,.0f}. No open option positions.")

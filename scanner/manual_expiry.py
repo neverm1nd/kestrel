@@ -55,3 +55,23 @@ def run(groups: dict[str, list[dict]], tok_spot: dict, today: date, notify, aler
             notify(f"MANUAL {under} {expiry.isoformat()}: {text}. Alert only: Kestrel did not change any order. "
                    "Close or adjust it in the Kite app if you want.")
     return sent
+
+
+def manual_option_rows(net: dict, inst: dict, kestrel_symbols: set) -> list[dict]:
+    """Every open option position Kestrel did not place, any expiry. Used by the kill switch."""
+    rows = []
+    for sym, row in net.items():
+        qty = int(row.get("quantity") or 0)
+        if qty == 0 or sym in kestrel_symbols:
+            continue
+        if (inst.get(sym) or {}).get("instrument_type") not in ("CE", "PE"):
+            continue
+        rows.append({"tradingsymbol": sym, "exchange": row.get("exchange") or "NFO",
+                     "product": row.get("product") or "NRML", "qty": qty})
+    return rows
+
+
+def close_legs_for(rows: list[dict]) -> list[dict]:
+    """Legs in the form kite.safe_exit.close_legs takes: a long is sold, a short is bought back."""
+    return [{"tradingsymbol": r["tradingsymbol"], "exchange": r["exchange"], "product": r["product"],
+             "transaction_type": "SELL" if r["qty"] > 0 else "BUY", "quantity": abs(r["qty"])} for r in rows]

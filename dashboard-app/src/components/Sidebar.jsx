@@ -3,7 +3,7 @@ import { NAV_GROUPS, PRIMARY_GROUPS, RESEARCH_GROUP } from '../tabs.js';
 
 // Left rail: the six workflow groups in trading-day order, then a collapsible Research & Tools section.
 // The active group's screens appear in the sub-navigation bar. The search box jumps straight to any screen.
-export default function Sidebar({ activeGroupId, activeTabId, onGroup, onTab }) {
+export default function Sidebar({ activeGroupId, activeTabId, open = false, onGroup, onTab }) {
   const [query, setQuery] = useState('');
   const [researchOpen, setResearchOpen] = useState(activeGroupId === RESEARCH_GROUP.id);
 
@@ -21,7 +21,7 @@ export default function Sidebar({ activeGroupId, activeTabId, onGroup, onTab }) 
   }
 
   return (
-    <nav className="sidebar" aria-label="Main">
+    <nav className={`sidebar ${open ? 'open' : ''}`} aria-label="Main">
       <div className="brand">Kestrel</div>
 
       <input

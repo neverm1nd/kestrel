@@ -11,7 +11,7 @@ function clockParts(now) {
   };
 }
 
-export default function Topbar() {
+export default function Topbar({ onMenu }) {
   const { kite, syncAll } = useStore();
   const [now, setNow] = useState(() => new Date());
   const [syncing, setSyncing] = useState(false);
@@ -51,6 +51,9 @@ export default function Topbar() {
   return (
     <header className="topbar">
       <div className="topbar-left">
+        <button type="button" className="menu-btn" onClick={onMenu} aria-label="Open screen menu">
+          ☰ Menu
+        </button>
         <div className="brand-block">
           <div className="brand-name">KESTREL</div>
           <div className="brand-tag">Systematic Trading Desk</div>

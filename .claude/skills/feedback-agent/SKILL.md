@@ -17,7 +17,7 @@ merges, tests, pushes, deploys and restarts. You do none of that.
 3. For each item, decide:
    - **Clear and safe** (docs, dashboard text, a report or alert wording, a test): plan the change.
    - **Unclear**: ask one short question with `scripts/feedback_queue.py ask <id> "<question>"`, then send it on Telegram:
-     `sudo -n -u kestrel /opt/kestrel/venv/bin/python scripts/notify.py "Question about <id>: ...  Reply with #answer <qid> your answer."`
+     `sudo -n -u kestrel /opt/kestrel/venv/bin/python /opt/kestrel/systematic-trading/scripts/notify.py "Question about <id>: ...  Reply with #answer <qid> your answer."`
      Do not guess. Mark the item unprocessed, so it is picked up again after the answer arrives.
    - **Touches trading, orders, Kite login, risk limits or the live state**: do not change code. Ask the owner first
      with the question above, and say why it's high-risk.
@@ -26,7 +26,7 @@ merges, tests, pushes, deploys and restarts. You do none of that.
    with a message that names the feedback. Never commit `data/`, `.env`, keys or reports. Never touch `/opt`.
 5. If the change alters a rule, a path or a glossary term, update `docs/feedback-agent-context.md` in the same commit.
 6. When the tests pass, ask for approval:
-   `sudo -n -u kestrel /opt/kestrel/venv/bin/python scripts/notify.py "Ready: <one-line summary>. Tests pass. Files: <list>." --button "Approve|fbapprove:feedback/<slug>" --button "Reject|fbreject:feedback/<slug>"`
+   `sudo -n -u kestrel /opt/kestrel/venv/bin/python /opt/kestrel/systematic-trading/scripts/notify.py "Ready: <one-line summary>. Tests pass. Files: <list>." --button "Approve|fbapprove:feedback/<slug>" --button "Reject|fbreject:feedback/<slug>"`
 7. Mark every handled item: `scripts/feedback_queue.py mark <id> [<id> ...]`. Items you asked about stay unmarked.
 
 ## Rules

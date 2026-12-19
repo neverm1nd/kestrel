@@ -4,4 +4,6 @@ Description=Kestrel feedback agent (after close; asks before any deploy)
 [Service]
 Type=oneshot
 User=ubuntu
+SupplementaryGroups=kestrel
+Environment=CLAUDE_BIN=/home/ubuntu/.local/bin/claude
 ExecStart=/home/ubuntu/kestrel-dev/deploy/run_feedback_agent.sh

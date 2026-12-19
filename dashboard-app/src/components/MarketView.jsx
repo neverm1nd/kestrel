@@ -7,7 +7,8 @@ import { Panel } from './ui.jsx';
 // every 30 seconds, so the card follows the data as it changes.
 const REFRESH_MS = 30000;
 
-export default function MarketView({ canTrade = null }) {
+// hideHeadline: the Market Bias screen shows the same headline as the Command Center, so it hides it there.
+export default function MarketView({ canTrade = null, hideHeadline = false }) {
   const [view, setView] = useState(null);
   const [err, setErr] = useState(null);
 
@@ -33,7 +34,7 @@ export default function MarketView({ canTrade = null }) {
   const n = plainEnglish(view, canTrade);
   return (
     <Panel title={title}>
-      <div className={`mv-headline ${n.tone}`}>{n.headline}</div>
+      {!hideHeadline && <div className={`mv-headline ${n.tone}`}>{n.headline}</div>}
       {n.sections.map((s) => (
         <div key={s.key} className="mv-section">
           <div className="mv-title">{s.title}</div>

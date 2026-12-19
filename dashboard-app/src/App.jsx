@@ -86,6 +86,7 @@ function groupOfTab(tabId) {
 
 function Shell() {
   const [activeTab, setActiveTabState] = useState('overview');
+  const [menuOpen, setMenuOpen] = useState(false);   // phones: the screen list opens as a drawer
   const [lastTabs, setLastTabs] = useState(readLastTabs);
   const group = groupOfTab(activeTab);
   const current = ALL_TABS.find((t) => t.id === activeTab) ?? ALL_TABS[0];
@@ -118,9 +119,16 @@ function Shell() {
   return (
     <div className="app">
       <ConnectionBanner />
-      <Topbar />
+      <Topbar onMenu={() => setMenuOpen((o) => !o)} />
       <div className="shell">
-        <Sidebar activeGroupId={group.id} activeTabId={activeTab} onGroup={setGroup} onTab={setTab} />
+        <Sidebar
+          activeGroupId={group.id}
+          activeTabId={activeTab}
+          open={menuOpen}
+          onGroup={(id) => { setGroup(id); setMenuOpen(false); }}
+          onTab={(id) => { setTab(id); setMenuOpen(false); }}
+        />
+        {menuOpen && <div className="menu-scrim" onClick={() => setMenuOpen(false)} aria-hidden="true" />}
         <div className="main-col">
           <SubNav group={group} activeTab={activeTab} onTab={setTab} />
           <main className="content">

@@ -1,0 +1,9 @@
+[Unit]
+Description=Kestrel: deploy the approved feedback change (merge, test, push, pull, restart)
+
+[Service]
+Type=oneshot
+User=ubuntu
+SupplementaryGroups=kestrel
+ExecStart=/home/ubuntu/kestrel-dev/deploy/process_approvals.sh
+TimeoutStartSec=900

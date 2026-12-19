@@ -4,6 +4,7 @@
   feedback_queue.py ask ABOUT QUESTION [--option "label" ...]
                                          record a question; with options, send it to Telegram with tap buttons
                                          (1, 2, 3..., Done, Type my own) and print its qid
+  feedback_queue.py pop-approvals        print and clear the approved branches waiting to be deployed
   feedback_queue.py notify TEXT [--button "label|callback_data" ...]   queue a message for the owner's Telegram
 """
 from __future__ import annotations
@@ -23,6 +24,9 @@ def main() -> int:
     if cmd == "list":
         for row in q.unprocessed():
             print(json.dumps(row, ensure_ascii=False))
+    elif cmd == "pop-approvals":
+        for b in q.pop_approvals():
+            print(b)
     elif cmd == "mark":
         q.mark_processed(sys.argv[2:])
         print(f"marked {len(sys.argv) - 2}")

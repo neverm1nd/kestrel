@@ -1,0 +1,8 @@
+[Unit]
+Description=Kestrel: run approved feedback changes when the bot queues one
+
+[Path]
+PathChanged=/opt/kestrel/systematic-trading/data/approve_queue.txt
+
+[Install]
+WantedBy=multi-user.target

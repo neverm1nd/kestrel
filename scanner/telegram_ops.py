@@ -270,10 +270,11 @@ def _on_callback(action: str, arg: str) -> str:
         if not fq.deploy_allowed(now):
             return "Approved, but on weekdays changes go live only after midnight IST. Tap Approve again then; nothing was deployed."
         fq.record_decision(arg, "approved")
-        import subprocess
-        subprocess.Popen(["/home/ubuntu/kestrel-dev/deploy/approve_feedback.sh", arg],
-                         stdout=open("/tmp/kestrel-approve.log", "ab"), stderr=subprocess.STDOUT, start_new_session=True)
-        return f"Approved {arg}. Merging, testing and restarting now. I'll message you when it's live."
+        try:
+            fq.queue_approval(arg)   # the approve service (ubuntu) picks this up and runs the deploy
+        except (ValueError, OSError) as e:
+            return f"Approval not queued: {e}. Nothing was deployed."
+        return f"Approved {arg}. Merging, testing and restarting within a minute. I'll message you when it's live."
     if action == "fbq":                               # tap an option on a feedback question
         from core import feedback_choice
         return feedback_choice.handle_tap(arg)

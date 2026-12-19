@@ -61,3 +61,29 @@ class Outbox(unittest.TestCase):
             self.assertEqual(outbox.flush(lambda t, rows: sent.append((t, rows)), path), 0)
             self.assertEqual(sent[0][0], "hello")
             self.assertEqual(sent[0][1][0][0]["callback_data"], "fbapprove:feedback/x")
+
+
+class ApproveQueue(unittest.TestCase):
+    def test_queue_then_pop_returns_each_branch_once_and_clears(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "approve_queue.txt"
+            fq.queue_approval("feedback/mobile-menu", p)
+            fq.queue_approval("feedback/mobile-menu", p)
+            fq.queue_approval("feedback/other", p)
+            self.assertEqual(fq.pop_approvals(p), ["feedback/mobile-menu", "feedback/other"])
+            self.assertFalse(p.exists())
+            self.assertEqual(fq.pop_approvals(p), [])
+
+    def test_bad_branch_names_are_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "approve_queue.txt"
+            for bad in ["main", "feedback/x; rm -rf /", "../feedback/x", "feedback/UPPER"]:
+                with self.assertRaises(ValueError):
+                    fq.queue_approval(bad, p)
+            self.assertFalse(p.exists())
+
+    def test_bad_lines_in_the_queue_are_ignored(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "approve_queue.txt"
+            p.write_text("garbage\nfeedback/ok\n\n")
+            self.assertEqual(fq.pop_approvals(p), ["feedback/ok"])

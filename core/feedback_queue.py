@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -13,6 +15,8 @@ DATA_DIR = feedback.DATA_DIR
 STATE_FILE = DATA_DIR / "feedback_state.json"
 QUESTIONS_FILE = DATA_DIR / "feedback_questions.jsonl"
 DECISIONS_FILE = DATA_DIR / "feedback_decisions.jsonl"
+APPROVE_QUEUE = DATA_DIR / "approve_queue.txt"   # one branch per line; the approve service (ubuntu) reads it
+BRANCH_RE = re.compile(r"^feedback/[a-z0-9-]+$")
 
 
 def entry_id(entry: dict) -> str:
@@ -82,3 +86,35 @@ def deploy_allowed(now: datetime) -> bool:
 def in_market_hours(now: datetime) -> bool:
     """Kept for callers that ask about NSE hours only: weekdays 09:15 to 15:30 IST."""
     return now.weekday() < 5 and 9 * 60 + 15 <= now.hour * 60 + now.minute <= 15 * 60 + 30
+
+
+def queue_approval(branch: str, path: Path | None = None) -> None:
+    """Called by the bot when the owner taps Approve. The bot runs as kestrel and cannot run the approve script,
+    so it only writes the branch name here; the approve service runs the script as ubuntu."""
+    if not BRANCH_RE.match(branch):
+        raise ValueError(f"bad branch name: {branch}")
+    p = path or APPROVE_QUEUE
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with p.open("a", encoding="utf-8") as f:
+        f.write(branch + "\n")
+    try:
+        os.chmod(p, 0o664)
+    except OSError:
+        pass
+
+
+def pop_approvals(path: Path | None = None) -> list[str]:
+    """Take every queued branch and clear the queue. The file is renamed first, so an approval tapped while this
+    runs is kept for the next pass rather than lost."""
+    p = path or APPROVE_QUEUE
+    if not p.exists():
+        return []
+    taken = p.with_name(p.name + ".taking")
+    os.replace(p, taken)
+    branches = []
+    for line in taken.read_text(encoding="utf-8").splitlines():
+        b = line.strip()
+        if BRANCH_RE.match(b) and b not in branches:
+            branches.append(b)
+    taken.unlink(missing_ok=True)
+    return branches

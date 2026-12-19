@@ -14,6 +14,10 @@ export default defineConfig({
     proxy: {
       '/api': { target: 'http://127.0.0.1:8000', changeOrigin: true },
       '/ws': { target: 'ws://127.0.0.1:8000', ws: true, changeOrigin: true },
+      // server-rendered pages: the report index, report files, the Kite login and the weekly review
+      '/reports': { target: 'http://127.0.0.1:8000', changeOrigin: true },
+      '/auth': { target: 'http://127.0.0.1:8000', changeOrigin: true },
+      '/reviews': { target: 'http://127.0.0.1:8000', changeOrigin: true },
     },
   },
   build: {

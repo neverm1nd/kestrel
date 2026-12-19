@@ -53,5 +53,5 @@ Write `reports/daily-review/review-<date>.md`. Keep it under one page:
 - Read only. Do not write to `data/`, do not edit code, and do not run any `git` write command.
 - Never call order endpoints, `/api/trade/*`, `/api/engine/*`, or any Kite endpoint. Never restart the service.
 - Never read `.env`, `APIKey*`, `APISecret*`, `*.pem`.
-- Do not send anything outside the machine. Telegram delivery is a separate step that needs the user's yes.
+- Do not send anything outside the machine except the short Telegram summary from `scripts/send_review.py`.
 - Report numbers from the data files only. If you cannot check a number, leave it out.

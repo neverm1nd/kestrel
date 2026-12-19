@@ -1,0 +1,7 @@
+[Unit]
+Description=Kestrel daily market review (read-only)
+
+[Service]
+Type=oneshot
+User=ubuntu
+ExecStart=/home/ubuntu/kestrel-dev/deploy/run_review.sh market

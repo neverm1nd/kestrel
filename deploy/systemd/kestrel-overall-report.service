@@ -1,0 +1,7 @@
+[Unit]
+Description=Kestrel overall day report after MCX close (read-only)
+
+[Service]
+Type=oneshot
+User=ubuntu
+ExecStart=/home/ubuntu/kestrel-dev/deploy/run_review.sh overall

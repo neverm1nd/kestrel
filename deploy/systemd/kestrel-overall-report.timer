@@ -1,0 +1,9 @@
+[Unit]
+Description=Kestrel overall day report, 00:15 IST after MCX close
+
+[Timer]
+OnCalendar=Tue..Sat 00:15 Asia/Kolkata
+Persistent=false
+
+[Install]
+WantedBy=timers.target

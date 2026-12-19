@@ -42,6 +42,8 @@ class Queue(unittest.TestCase):
         self.assertTrue(fq.deploy_allowed(datetime(2026, 12, 22, 8, 44)))
         self.assertFalse(fq.deploy_allowed(datetime(2026, 12, 21, 8, 45)))     # pre-market
         self.assertFalse(fq.deploy_allowed(datetime(2026, 12, 21, 21, 0)))     # evening, MCX open
+        self.assertTrue(fq.deploy_allowed(datetime(2026, 12, 19, 17, 10)))    # Saturday afternoon
+        self.assertTrue(fq.deploy_allowed(datetime(2026, 12, 20, 21, 0)))     # Sunday evening
 
 
 if __name__ == "__main__":

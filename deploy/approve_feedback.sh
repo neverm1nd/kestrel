@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Runs after you tap Approve on a feedback change. Merges the agent's branch into main, runs the tests,
 # pushes, pulls onto the live server and restarts the service. Refuses during market hours.
+# Weekdays: only before 08:45 IST. Weekends: any time (MCX is closed).
 # Usage: approve_feedback.sh BRANCH
 set -uo pipefail
 BRANCH="${1:?usage: approve_feedback.sh BRANCH}"
@@ -12,8 +13,9 @@ export GIT_SSH_COMMAND="ssh -i $KEY -o IdentitiesOnly=yes"
 notify() { KESTREL_DATA_DIR=/opt/kestrel/systematic-trading/data /home/ubuntu/.venv-kestrel-test/bin/python scripts/feedback_queue.py notify "$1" >/dev/null || true; }
 
 hm=$(TZ=Asia/Kolkata date +%H%M)
-if [ "$hm" -ge 0845 ]; then
-  notify "Deploy of $BRANCH skipped: changes go live only after midnight IST. Tap Approve again then."; exit 3
+dow=$(TZ=Asia/Kolkata date +%u)   # 1 = Monday ... 7 = Sunday
+if [ "$dow" -le 5 ] && [ "$hm" -ge 0845 ]; then
+  notify "Deploy of $BRANCH skipped: on weekdays changes go live only after midnight IST. Tap Approve again then."; exit 3
 fi
 
 cd "$AGENT" || { notify "Deploy of $BRANCH failed: agent clone missing."; exit 1; }

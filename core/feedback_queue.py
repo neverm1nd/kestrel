@@ -72,8 +72,10 @@ def record_decision(branch: str, decision: str, path: Path | None = None) -> Non
 
 
 def deploy_allowed(now: datetime) -> bool:
-    """Changes go live only after midnight IST and before pre-market (00:00 to 08:44). MCX trades until late
-    evening, so a restart in the evening could interrupt it."""
+    """Weekends: any time (MCX is closed). Weekdays: only after midnight and before pre-market (00:00 to 08:44),
+    because MCX trades until late evening and a restart could interrupt it."""
+    if now.weekday() >= 5:
+        return True
     return now.hour * 60 + now.minute < 8 * 60 + 45
 
 
